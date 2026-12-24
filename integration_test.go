@@ -182,10 +182,13 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 	defer redirect.Close()
 	client := &http.Client{Transport: mtelhttp.Transport(nil, p)}
 	ctx := mtel.With(t.Context(), "user_id", "U7")
-	for _, endpoint := range []string{target.URL, redirect.URL} {
+	for i, endpoint := range []string{target.URL, redirect.URL, target.URL, redirect.URL} {
 		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if i >= 2 {
+			req.Header.Set("Baggage", "user_id=explicit")
 		}
 		res, err := client.Do(req)
 		if err != nil {
@@ -201,7 +204,7 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 		t.Fatalf("unexpected redirect: %v", err)
 	}
 	d := json.NewDecoder(&out)
-	for _, id := range []string{"U7", ""} {
+	for _, id := range []string{"U7", "", "explicit", ""} {
 		var r mtel.Record
 		if err := d.Decode(&r); err != nil {
 			t.Fatal(err)

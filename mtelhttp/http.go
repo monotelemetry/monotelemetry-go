@@ -2,6 +2,7 @@ package mtelhttp
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/monotelemetry/monotelemetry-go"
 )
@@ -29,6 +30,12 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	for prev := r; prev.Response != nil; {
 		prev = prev.Response.Request
 		if prev == nil || prev.URL.Host != r.URL.Host || prev.URL.Scheme != r.URL.Scheme {
+			r = r.Clone(r.Context())
+			for name := range r.Header {
+				if strings.EqualFold(name, "Baggage") {
+					delete(r.Header, name)
+				}
+			}
 			return t.base.RoundTrip(r)
 		}
 	}
