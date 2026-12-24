@@ -29,6 +29,14 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func values(fields []*common.KeyValue) map[string]*common.AnyValue {
+	result := make(map[string]*common.AnyValue, len(fields))
+	for _, f := range fields {
+		result[f.Key] = f.Value
+	}
+	return result
+}
+
 type monitor struct {
 	pb.UnimplementedHealthServer
 	service *mtel.Emitter
@@ -72,7 +80,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := mtel.New(map[string]string{"service": "monitor", "env": "test"}, sink)
+	service := mtel.New(map[string]string{"service": "monitor", "env": "test", "priority": "node"}, sink)
 	p := mtel.Baggage("request_id", "note", "priority")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -137,28 +145,29 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	for range clients * 2 {
 		req := <-received
 		resource := req.ResourceLogs[0]
-		fields := map[string]*common.AnyValue{}
-		for _, kv := range resource.Resource.Attributes {
-			fields[kv.Key] = kv.Value
-		}
-		if fields["service.name"].GetStringValue() != "monitor" || fields["deployment.environment.name"].GetStringValue() != "test" {
+		res := values(resource.Resource.Attributes)
+		if res["service.name"].GetStringValue() != "monitor" || res["deployment.environment.name"].GetStringValue() != "test" || res["priority"] != nil {
 			t.Fatal(resource)
 		}
 		log := resource.ScopeLogs[0].LogRecords[0]
 		names[log.EventName]++
-		for _, kv := range log.Attributes {
-			fields[kv.Key] = kv.Value
-		}
-		if fields["note"].GetStringValue() != note || fields["request_id"].GetStringValue() != fields["target"].GetStringValue() || fields["local"] != nil || fields["private"] != nil {
+		attrs := values(log.Attributes)
+		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		source := values(attrs["mtel.source"].GetKvlistValue().GetValues())
+		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		if len(attrs) != 5 || log.TimeUnixNano == 0 || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
-		if log.TimeUnixNano == 0 || fields["code.line.number"].GetIntValue() == 0 || fields["code.file.path"].GetStringValue() != "integration_test.go" {
+		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["local"] != nil || inherited["private"] != nil {
 			t.Fatal(log)
 		}
-		if log.EventName == "service.checked" && (fields["priority"].GetIntValue() != 9 || len(fields["readings"].GetArrayValue().Values) != 2) {
+		if source["priority"].GetStringValue() != "node" || inherited["priority"].GetStringValue() != "normal" || source["service"].GetStringValue() != "monitor" || !strings.HasPrefix(source["location"].GetStringValue(), "integration_test.go:") {
 			t.Fatal(log)
 		}
-		if log.EventName == "service.watched" && fields["priority"].GetStringValue() != "normal" {
+		if log.EventName == "service.checked" && (body["priority"].GetIntValue() != 9 || len(body["readings"].GetArrayValue().Values) != 2) {
+			t.Fatal(log)
+		}
+		if log.EventName == "service.watched" && body["priority"] != nil {
 			t.Fatal(log)
 		}
 	}
@@ -240,11 +249,10 @@ func TestGRPCCollector(t *testing.T) {
 		entry := req.ResourceLogs[0].ScopeLogs[0].LogRecords[0]
 		var ack collector.ExportLogsServiceResponse
 		if entry.EventName == "cart.item_added" {
-			values := map[string]*common.AnyValue{}
-			for _, kv := range entry.Attributes {
-				values[kv.Key] = kv.Value
-			}
-			if values["user_id"].GetStringValue() != "U7" || values["quantity"].GetIntValue() != 2 {
+			attrs := values(entry.Attributes)
+			ctx := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+			body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+			if ctx["user_id"].GetStringValue() != "U7" || body["quantity"].GetIntValue() != 2 {
 				t.Error(entry)
 			}
 		} else {
@@ -296,10 +304,15 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 		}
 		for _, resource := range req.ResourceLogs {
 			log := resource.ScopeLogs[0].LogRecords[0]
-			for _, f := range log.Attributes {
-				if f.Key == "tags" && f.Value.GetArrayValue().Values[0].GetStringValue() != "original" {
-					t.Error("exported a later mutation")
+			attrs := values(log.Attributes)
+			for _, key := range []string{"mtel.body", "mtel.source", "mtel.context"} {
+				if attrs[key].GetKvlistValue() == nil {
+					t.Errorf("missing %s", key)
 				}
+			}
+			body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+			if log.EventName == "flag.evaluated" && body["tags"].GetArrayValue().Values[0].GetStringValue() != "original" {
+				t.Error("exported a later mutation")
 			}
 		}
 		mu.Lock()

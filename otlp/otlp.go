@@ -109,33 +109,7 @@ var aliases = map[string]string{
 }
 
 func encode(r mtel.Record) (*logs.ResourceLogs, error) {
-	attrs := make(map[string]any, len(r.Context)+len(r.Body)+3)
-	for k, v := range r.Context {
-		attrs[k] = v
-	}
-	source := make(map[string]any, len(r.Source))
-	for k, v := range r.Source {
-		switch k {
-		case "component":
-			attrs[k] = v
-		case "location":
-			if i := strings.LastIndexByte(v, ':'); i >= 0 {
-				if n, err := strconv.ParseUint(v[i+1:], 10, 32); err == nil {
-					attrs["code.line.number"] = int64(n)
-					v = v[:i]
-				}
-			}
-			attrs["code.file.path"] = v
-		default:
-			if canonical, ok := aliases[k]; ok {
-				if _, set := r.Source[canonical]; set {
-					continue
-				}
-				k = canonical
-			}
-			source[k] = v
-		}
-	}
+	var body map[string]any
 	if len(r.Body) > 0 {
 		data, err := json.Marshal(r.Body)
 		if err != nil {
@@ -143,8 +117,30 @@ func encode(r mtel.Record) (*logs.ResourceLogs, error) {
 		}
 		d := json.NewDecoder(bytes.NewReader(data))
 		d.UseNumber()
-		if err := d.Decode(&attrs); err != nil {
+		if err := d.Decode(&body); err != nil {
 			return nil, err
+		}
+	}
+	attrs := map[string]any{
+		"mtel.body":    body,
+		"mtel.source":  r.Source,
+		"mtel.context": r.Context,
+	}
+	if file := r.Source["location"]; file != "" {
+		if i := strings.LastIndexByte(file, ':'); i >= 0 {
+			if line, err := strconv.ParseUint(file[i+1:], 10, 32); err == nil {
+				attrs["code.line.number"] = int64(line)
+				file = file[:i]
+			}
+		}
+		attrs["code.file.path"] = file
+	}
+	source := make(map[string]string)
+	for key, canonical := range aliases {
+		if v, ok := r.Source[canonical]; ok {
+			source[canonical] = v
+		} else if v, ok := r.Source[key]; ok {
+			source[canonical] = v
 		}
 	}
 	log := &logs.LogRecord{TimeUnixNano: uint64(r.Time.UnixNano()), EventName: r.Name, Attributes: attributes(attrs)}
@@ -154,7 +150,7 @@ func encode(r mtel.Record) (*logs.ResourceLogs, error) {
 	}, nil
 }
 
-func attributes(m map[string]any) []*common.KeyValue {
+func attributes[T any](m map[string]T) []*common.KeyValue {
 	out := make([]*common.KeyValue, 0, len(m))
 	for k, v := range m {
 		out = append(out, &common.KeyValue{Key: k, Value: value(v)})
@@ -185,10 +181,10 @@ func value(v any) *common.AnyValue {
 			a[i] = value(item)
 		}
 		out.Value = &common.AnyValue_ArrayValue{ArrayValue: &common.ArrayValue{Values: a}}
+	case map[string]string:
+		out.Value = &common.AnyValue_KvlistValue{KvlistValue: &common.KeyValueList{Values: attributes(x)}}
 	case map[string]any:
 		out.Value = &common.AnyValue_KvlistValue{KvlistValue: &common.KeyValueList{Values: attributes(x)}}
-	case nil:
-		out.Value = &common.AnyValue_StringValue{StringValue: "null"}
 	}
 	return &out
 }
