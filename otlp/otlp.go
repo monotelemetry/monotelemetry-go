@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
+	"go.opentelemetry.io/otel/trace"
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
@@ -78,7 +79,7 @@ func grpcSender(conn grpc.ClientConnInterface) sender {
 }
 
 func (s sender) emit(ctx context.Context, r mtel.Record) error {
-	msg, err := encode(r)
+	msg, err := encode(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ var aliases = map[string]string{
 	"region": "cloud.region", "env": "deployment.environment.name",
 }
 
-func encode(r mtel.Record) (*logs.ResourceLogs, error) {
+func encode(ctx context.Context, r mtel.Record) (*logs.ResourceLogs, error) {
 	var body map[string]any
 	if len(r.Body) > 0 {
 		data, err := json.Marshal(r.Body)
@@ -144,6 +145,12 @@ func encode(r mtel.Record) (*logs.ResourceLogs, error) {
 		}
 	}
 	log := &logs.LogRecord{TimeUnixNano: uint64(r.Time.UnixNano()), EventName: r.Name, Attributes: attributes(attrs)}
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		traceID, spanID := sc.TraceID(), sc.SpanID()
+		log.TraceId = traceID[:]
+		log.SpanId = spanID[:]
+		log.Flags = uint32(sc.TraceFlags())
+	}
 	return &logs.ResourceLogs{
 		Resource:  &resource.Resource{Attributes: attributes(source)},
 		ScopeLogs: []*logs.ScopeLogs{{Scope: &common.InstrumentationScope{Name: "monotelemetry"}, LogRecords: []*logs.LogRecord{log}}},

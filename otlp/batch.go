@@ -37,8 +37,8 @@ func newBatch(send sender) *Batch {
 	return b
 }
 
-func (b *Batch) Emit(_ context.Context, r mtel.Record) error {
-	msg, err := encode(r)
+func (b *Batch) Emit(ctx context.Context, r mtel.Record) error {
+	msg, err := encode(ctx, r)
 	if err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/monotelemetry/monotelemetry-go/mtelgrpc"
 	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
 	"github.com/monotelemetry/monotelemetry-go/otlp"
+	"go.opentelemetry.io/otel/trace"
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	"google.golang.org/grpc"
@@ -230,6 +232,11 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 }
 
 func TestGRPCCollector(t *testing.T) {
+	traceID := trace.TraceID{1, 15: 2}
+	spanID := trace.SpanID{3, 7: 4}
+	const flags = 0x81
+	const localID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var received atomic.Int32
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -246,17 +253,26 @@ func TestGRPCCollector(t *testing.T) {
 		if err := stream.RecvMsg(&req); err != nil {
 			return err
 		}
-		entry := req.ResourceLogs[0].ScopeLogs[0].LogRecords[0]
 		var ack collector.ExportLogsServiceResponse
-		if entry.EventName == "cart.item_added" {
+		for _, resource := range req.ResourceLogs {
+			entry := resource.ScopeLogs[0].LogRecords[0]
 			attrs := values(entry.Attributes)
 			ctx := values(attrs["mtel.context"].GetKvlistValue().GetValues())
-			body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-			if ctx["user_id"].GetStringValue() != "U7" || body["quantity"].GetIntValue() != 2 {
+			if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
 				t.Error(entry)
 			}
-		} else {
-			ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}
+			if entry.EventName == "cart.item_added" {
+				body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+				if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
+					t.Error(entry)
+				}
+			} else if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
+				t.Error("linked event without a valid span", entry)
+			}
+			if entry.EventName == "unsupported.event" {
+				ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}
+			}
+			received.Add(1)
 		}
 		return stream.SendMsg(&ack)
 	}))
@@ -267,21 +283,37 @@ func TestGRPCCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	emitter := mtel.New(map[string]string{"service": "frontend"}, otlp.GRPC(conn))
 	ctx := mtel.With(t.Context(), "user_id", "U7")
+	ctx = mtel.With(ctx, "trace_id", localID)
+	ctx = mtel.With(ctx, "span_id", "bbbbbbbbbbbbbbbb")
+	ctx = mtel.With(ctx, "trace_flags", "01")
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "client-test")
-	if err := emitter.Event(ctx, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
-		t.Fatal(err)
+	valid := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: flags}))
+	invalid := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, TraceFlags: flags}))
+	batch := otlp.BatchGRPC(conn)
+	for _, sink := range []mtel.Sink{otlp.GRPC(conn), batch.Emit} {
+		emitter := mtel.New(map[string]string{"service": "frontend"}, sink)
+		if err := emitter.Event(valid, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
+			t.Fatal(err)
+		}
+		if err := emitter.Event(ctx, "cart.opened", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := emitter.Event(invalid, "cart.closed", nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := emitter.Event(ctx, "unsupported.event", nil); err == nil || !strings.Contains(err.Error(), "record rejected") {
+	if err := mtel.New(nil, otlp.GRPC(conn)).Event(ctx, "unsupported.event", nil); err == nil || !strings.Contains(err.Error(), "record rejected") {
 		t.Fatalf("missing rejection: %v", err)
 	}
-	batch := otlp.BatchGRPC(conn)
 	if err := mtel.New(nil, batch.Emit).Event(ctx, "unsupported.event", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := batch.Shutdown(t.Context()); err == nil || !strings.Contains(err.Error(), "record rejected") {
 		t.Fatalf("missing batch rejection: %v", err)
+	}
+	if got := received.Load(); got != 8 {
+		t.Fatalf("got %d records", got)
 	}
 }
 
