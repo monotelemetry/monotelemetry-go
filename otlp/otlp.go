@@ -22,7 +22,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type sender func(context.Context, *collector.ExportLogsServiceRequest, *collector.ExportLogsServiceResponse) error
+
 func HTTP(endpoint string) (mtel.Sink, error) {
+	send, err := httpSender(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return send.emit, nil
+}
+
+func httpSender(endpoint string) (sender, error) {
 	target, err := url.Parse(endpoint)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 		return nil, errors.New("otlp: expected an HTTP or HTTPS endpoint")
@@ -31,7 +41,7 @@ func HTTP(endpoint string) (mtel.Sink, error) {
 		target = target.JoinPath("v1/logs")
 	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return exporter(func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
+	return func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
 		data, err := proto.Marshal(request)
 		if err != nil {
 			return err
@@ -54,37 +64,43 @@ func HTTP(endpoint string) (mtel.Sink, error) {
 			return err
 		}
 		return proto.Unmarshal(response, ack)
-	}), nil
+	}, nil
 }
 
 func GRPC(conn grpc.ClientConnInterface) mtel.Sink {
-	return exporter(func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
-		return conn.Invoke(ctx, "/opentelemetry.proto.collector.logs.v1.LogsService/Export", request, ack, grpc.StaticMethod())
-	})
+	return grpcSender(conn).emit
 }
 
-func exporter(send func(context.Context, *collector.ExportLogsServiceRequest, *collector.ExportLogsServiceResponse) error) mtel.Sink {
-	return func(ctx context.Context, r mtel.Record) error {
-		msg, err := encode(r)
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		target, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		stop := context.AfterFunc(ctx, cancel)
-		defer stop()
-		var ack collector.ExportLogsServiceResponse
-		if err := send(target, &collector.ExportLogsServiceRequest{ResourceLogs: []*logs.ResourceLogs{msg}}, &ack); err != nil {
-			return err
-		}
-		if ps := ack.PartialSuccess; ps.GetRejectedLogRecords() > 0 {
-			return fmt.Errorf("otlp: %d rejected log records: %s", ps.RejectedLogRecords, ps.ErrorMessage)
-		}
-		return nil
+func grpcSender(conn grpc.ClientConnInterface) sender {
+	return func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
+		return conn.Invoke(ctx, "/opentelemetry.proto.collector.logs.v1.LogsService/Export", request, ack, grpc.StaticMethod())
 	}
+}
+
+func (s sender) emit(ctx context.Context, r mtel.Record) error {
+	msg, err := encode(r)
+	if err != nil {
+		return err
+	}
+	return s.export(ctx, []*logs.ResourceLogs{msg})
+}
+
+func (s sender) export(ctx context.Context, records []*logs.ResourceLogs) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	target, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	var ack collector.ExportLogsServiceResponse
+	if err := s(target, &collector.ExportLogsServiceRequest{ResourceLogs: records}, &ack); err != nil {
+		return err
+	}
+	if ps := ack.PartialSuccess; ps.GetRejectedLogRecords() > 0 {
+		return fmt.Errorf("otlp: %d rejected log records: %s", ps.RejectedLogRecords, ps.ErrorMessage)
+	}
+	return nil
 }
 
 var aliases = map[string]string{

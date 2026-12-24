@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -265,5 +267,119 @@ func TestGRPCCollector(t *testing.T) {
 	}
 	if err := emitter.Event(ctx, "unsupported.event", nil); err == nil || !strings.Contains(err.Error(), "record rejected") {
 		t.Fatalf("missing rejection: %v", err)
+	}
+	batch := otlp.BatchGRPC(conn)
+	if err := mtel.New(nil, batch.Emit).Event(ctx, "unsupported.event", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Shutdown(t.Context()); err == nil || !strings.Contains(err.Error(), "record rejected") {
+		t.Fatalf("missing batch rejection: %v", err)
+	}
+}
+
+func TestBatchWhileCollectorIsBusy(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var first sync.Once
+	var mu sync.Mutex
+	var sizes []int
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var req collector.ExportLogsServiceRequest
+		if err := proto.Unmarshal(data, &req); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, resource := range req.ResourceLogs {
+			log := resource.ScopeLogs[0].LogRecords[0]
+			for _, f := range log.Attributes {
+				if f.Key == "tags" && f.Value.GetArrayValue().Values[0].GetStringValue() != "original" {
+					t.Error("exported a later mutation")
+				}
+			}
+		}
+		mu.Lock()
+		sizes = append(sizes, len(req.ResourceLogs))
+		mu.Unlock()
+		first.Do(func() { close(started); <-release })
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	batch, err := otlp.BatchHTTP(receiver.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := mtel.New(map[string]string{"service": "flags"}, batch.Emit)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := service.Event(ctx, "flags.loaded", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	accepted := 1
+	for ; accepted < 4096; accepted++ {
+		tags := []string{"original"}
+		err := service.Event(ctx, "flag.evaluated", mtel.Fields{"tags": tags})
+		tags[0] = "modified"
+		if err != nil {
+			if !strings.Contains(err.Error(), "full") {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if accepted == 1 || accepted == 4096 {
+		t.Fatalf("accepted %d while collector stalled", accepted)
+	}
+	resume()
+	if err := batch.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Event(ctx, "after.shutdown", nil); err == nil {
+		t.Fatal("accepted after shutdown")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	received := 0
+	for _, n := range sizes {
+		received += n
+	}
+	if received != accepted || len(sizes) >= received {
+		t.Fatalf("accepted %d, got batches %v", accepted, sizes)
+	}
+}
+
+func TestCommentsAcrossServices(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "go", "run", "./testdata/comments")
+	cmd.Env = append(os.Environ(), "OTEL_EXPORTER_OTLP_ENDPOINT=")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	d := json.NewDecoder(bytes.NewReader(output))
+	for _, service := range []struct{ name, event string }{{"comments", "comment.posted"}, {"notifications", "notification.sent"}} {
+		var r mtel.Record
+		if err := d.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Name != service.event || r.Source["service"] != service.name || r.Context["user_id"] != "U7" || r.Context["post_id"] != "P42" || r.Context["comment_id"] != "C9" {
+			t.Fatal(r)
+		}
+		if r.Name == "notification.sent" && (len(r.Body) != 1 || r.Body["recipient_id"] != "U2") {
+			t.Fatal(r.Body)
+		}
+	}
+	if d.Decode(new(mtel.Record)) != io.EOF {
+		t.Fatal("unexpected additional output")
 	}
 }
