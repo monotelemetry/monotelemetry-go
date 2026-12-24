@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"strings"
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/logbridge"
@@ -45,7 +44,8 @@ func (h handler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 	r.Attrs(func(a slog.Attr) bool { put(body, h.path, a); return true })
-	return logbridge.Emit(ctx, h.emitter, r.Time, r.PC, strings.ToLower(r.Level.String()), r.Message, body)
+	severity := 9 + int(max(-8, min(15, r.Level)))
+	return logbridge.Emit(ctx, h.emitter, r.Time, r.PC, severity, r.Level.String(), r.Message, body)
 }
 
 func put(body mtel.Fields, path []string, a slog.Attr) {

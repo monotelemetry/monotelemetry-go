@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -146,6 +147,15 @@ func encode(ctx context.Context, r mtel.Record) (*logs.ResourceLogs, error) {
 		}
 	}
 	log := &logs.LogRecord{TimeUnixNano: uint64(r.Time.UnixNano()), EventName: r.Name, Attributes: attributes(attrs)}
+	if severity, ok := ctx.Value(bridge.LogSeverityKey{}).(int); ok {
+		if level, ok := body[slog.LevelKey].(string); ok {
+			log.SeverityNumber = logs.SeverityNumber(severity)
+			log.SeverityText = level
+		}
+		if msg, ok := body[slog.MessageKey].(string); ok {
+			log.Body = value(msg)
+		}
+	}
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		traceID, spanID := sc.TraceID(), sc.SpanID()
 		log.TraceId = traceID[:]

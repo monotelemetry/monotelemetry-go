@@ -34,8 +34,12 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	sc := s.SpanContext()
 	ctx := trace.ContextWithSpanContext(context.Background(), sc)
 	ctx = context.WithValue(ctx, bridge.FieldsKey{}, parent.Value(bridge.FieldsKey{}))
-	ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
-	ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
+	if _, ok := mtel.Get(ctx, "trace_id"); !ok {
+		ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
+	}
+	if _, ok := mtel.Get(ctx, "span_id"); !ok {
+		ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
+	}
 	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, ctx)
 	p.emit(ctx, mtel.Record{Time: s.StartTime(), Name: "span.started", Body: spanFields(s), Source: source(s, s.Attributes())})
 }

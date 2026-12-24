@@ -23,10 +23,11 @@ import (
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestNativeInstrumentationToCollector(t *testing.T) {
+func logReceiver(t *testing.T) (string, <-chan *logs.LogRecord) {
 	records := make(chan *logs.LogRecord, 16)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
@@ -44,15 +45,32 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		}
 		w.WriteHeader(200)
 	}))
-	defer receiver.Close()
-	batch, err := otlp.BatchHTTP(receiver.URL)
+	t.Cleanup(receiver.Close)
+	return receiver.URL, records
+}
+
+func checkNativeLog(t *testing.T, entry *logs.LogRecord, severity logs.SeverityNumber, level, message string) {
+	t.Helper()
+	if entry.SeverityNumber != severity || entry.SeverityText != level || entry.Body.GetStringValue() != message {
+		t.Fatal(level, entry)
+	}
+	attrs := values(entry.Attributes)
+	body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+	if body["msg"].GetStringValue() != message || body["level"].GetStringValue() != level {
+		t.Fatal(level, entry)
+	}
+}
+
+func TestNativeInstrumentationToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	batch, err := otlp.BatchHTTP(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var logger *slog.Logger
 	var transport trace.Tracer
 	emitter := mtel.New(map[string]string{"service": "catalog"}, func(ctx context.Context, r mtel.Record) error {
-		if r.Body["message"] != "sink diagnostic" {
+		if r.Body["msg"] != "sink diagnostic" {
 			logger.InfoContext(ctx, "sink diagnostic")
 		}
 		if transport != nil && r.Body["span_name"] != "export" {
@@ -67,7 +85,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	spanID := trace.SpanID{2}
 	ctx := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: 1}))
 	ctx = mtel.With(ctx, "product_id", "P42")
-	if err := emitter.Event(ctx, "product.found", nil); err != nil {
+	if err := emitter.Event(ctx, "log.record", mtel.Fields{"level": "ERROR", "msg": "domain", "message": "item"}); err != nil {
 		t.Fatal(err)
 	}
 	logger.With("cache", "local").WithGroup("payload").WarnContext(ctx, "lookup", slog.Int("count", 2), "err", errors.New("missing"))
@@ -76,19 +94,21 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(mteltrace.NewProcessor(emitter)))
 	transport = provider.Tracer("transport")
-	child, span := provider.Tracer("catalog").Start(ctx, "reserve",
+	local := mtel.With(mtel.With(ctx, "trace_id", "local-trace"), "span_id", "local-span")
+	child, span := provider.Tracer("catalog").Start(local, "reserve",
 		trace.WithTimestamp(at),
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("code.file.path", "warehouse.go"), attribute.Int("code.line.number", 42)),
 		trace.WithLinks(trace.Link{SpanContext: trace.SpanContextFromContext(ctx), Attributes: []attribute.KeyValue{attribute.String("role", "origin")}}),
 	)
 	sc := span.SpanContext()
-	trace.SpanFromContext(child).AddEvent("stock.reserved", trace.WithTimestamp(at.Add(time.Second)), trace.WithAttributes(attribute.Int("quantity", 4)))
+	trace.SpanFromContext(child).AddEvent("log.record", trace.WithTimestamp(at.Add(time.Second)),
+		trace.WithAttributes(attribute.Int("quantity", 4), attribute.String("level", "info"), attribute.String("msg", "reserved"), attribute.String("message", "item")))
 	span.SetAttributes(attribute.Int("count", 4))
 	span.SetStatus(codes.Error, "shortage")
 	span.End(trace.WithTimestamp(at.Add(2 * time.Second)))
 	span.AddEvent("ignored")
-	_, other := provider.Tracer("library").Start(t.Context(), "background")
+	_, other := provider.Tracer("library").Start(t.Context(), "log.record", trace.WithAttributes(attribute.String("level", "WARN"), attribute.String("msg", "background")))
 	other.End()
 	if err := provider.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -99,7 +119,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	if len(records) != 9 {
 		t.Fatalf("got %d records", len(records))
 	}
-	for i, name := range []string{"product.found", "log.record", "log.record", "stock.adjusted"} {
+	for i, name := range []string{"log.record", "log.record", "log.record", "stock.adjusted"} {
 		entry := <-records
 		attrs := values(entry.Attributes)
 		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
@@ -114,22 +134,29 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 			t.Fatal(entry)
 		}
 		switch i {
+		case 0:
+			if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body != nil || body["msg"].GetStringValue() != "domain" || body["message"].GetStringValue() != "item" {
+				t.Fatal(entry)
+			}
 		case 1:
 			payload := values(body["payload"].GetKvlistValue().GetValues())
-			if body["message"].GetStringValue() != "lookup" || body["level"].GetStringValue() != "warn" || body["cache"].GetStringValue() != "local" || payload["count"].GetIntValue() != 2 || payload["err"].GetStringValue() != "missing" {
+			checkNativeLog(t, entry, 13, "WARN", "lookup")
+			if body["cache"].GetStringValue() != "local" || payload["count"].GetIntValue() != 2 || payload["err"].GetStringValue() != "missing" {
 				t.Fatal(entry)
 			}
 		case 2:
-			if body["message"].GetStringValue() != "legacy" || body["level"].GetStringValue() != "error" || len(inherited) > 0 || len(entry.TraceId) > 0 {
+			checkNativeLog(t, entry, 17, "ERROR", "legacy")
+			if len(inherited) > 0 || len(entry.TraceId) > 0 {
 				t.Fatal(entry)
 			}
 		case 3:
-			if body["message"].GetStringValue() != "stored" || body["level"].GetStringValue() != "info" || body["quantity"].GetIntValue() != 3 || body["logger"].GetStringValue() != "store" {
+			checkNativeLog(t, entry, 9, "info", "stored")
+			if body["quantity"].GetIntValue() != 3 || body["logger"].GetStringValue() != "store" {
 				t.Fatal(entry)
 			}
 		}
 	}
-	for i, name := range []string{"span.started", "stock.reserved", "span.ended", "span.started", "span.ended"} {
+	for i, name := range []string{"span.started", "log.record", "span.ended", "span.started", "span.ended"} {
 		entry := <-records
 		attrs := values(entry.Attributes)
 		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
@@ -139,7 +166,17 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 			id = other.SpanContext()
 		}
 		nativeTrace, nativeSpan := id.TraceID(), id.SpanID()
-		if entry.EventName != name || body["duration_ms"] != nil || inherited["trace_id"].GetStringValue() != id.TraceID().String() || inherited["span_id"].GetStringValue() != id.SpanID().String() || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
+		contextTrace, contextSpan := nativeTrace.String(), nativeSpan.String()
+		if i < 3 {
+			contextTrace, contextSpan = "local-trace", "local-span"
+		}
+		if inherited["trace_id"].GetStringValue() != contextTrace || inherited["span_id"].GetStringValue() != contextSpan {
+			t.Fatal(i, entry)
+		}
+		if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body != nil {
+			t.Fatal(i, entry)
+		}
+		if entry.EventName != name || body["duration_ms"] != nil || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
 			t.Fatal(i, entry)
 		}
 		if i < 3 && (entry.TimeUnixNano != uint64(at.Add(time.Duration(i)*time.Second).UnixNano()) || inherited["product_id"].GetStringValue() != "P42") {
@@ -169,7 +206,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 				}
 			}
 		case 1:
-			if body["quantity"].GetIntValue() != 4 {
+			if body["quantity"].GetIntValue() != 4 || body["msg"].GetStringValue() != "reserved" || body["level"].GetStringValue() != "info" {
 				t.Fatal(entry)
 			}
 		case 4:
@@ -177,5 +214,60 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		}
+	}
+}
+
+func TestNativeLogLevelsToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	send, err := otlp.HTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emitter := mtel.New(nil, func(ctx context.Context, r mtel.Record) error {
+		r.Body[slog.MessageKey] = "filtered"
+		return send(ctx, r)
+	})
+	check := func(level string, severity logs.SeverityNumber) {
+		t.Helper()
+		if len(records) != 1 {
+			t.Fatalf("expected one record for %s, got %d", level, len(records))
+		}
+		entry := <-records
+		checkNativeLog(t, entry, severity, level, "filtered")
+		attrs := values(entry.Attributes)
+		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		if entry.EventName != "cache.lookup" || body["message"].GetStringValue() != "custom" || body["event.name"].GetStringValue() != "cache.lookup" {
+			t.Fatal(level, entry)
+		}
+	}
+	logger := slog.New(mtelslog.New(emitter)).With("event.name", "cache.lookup", "message", "custom")
+	for _, tc := range []struct {
+		level    slog.Level
+		severity logs.SeverityNumber
+	}{
+		{-100, 1}, {-8, 1}, {slog.LevelDebug, 5}, {slog.LevelInfo, 9}, {1, 10},
+		{slog.LevelWarn, 13}, {slog.LevelError, 17}, {15, 24}, {100, 24},
+	} {
+		logger.Log(t.Context(), tc.level, "lookup")
+		check(tc.level.String(), tc.severity)
+	}
+	z := zap.New(mtelzap.New(t.Context(), emitter),
+		zap.WithPanicHook(zapcore.WriteThenGoexit),
+		zap.WithFatalHook(zapcore.WriteThenGoexit),
+	).With(zap.String("event.name", "cache.lookup"), zap.String("message", "custom"))
+	for _, tc := range []struct {
+		level    zapcore.Level
+		severity logs.SeverityNumber
+	}{
+		{zap.DebugLevel, 5}, {zap.InfoLevel, 9}, {zap.WarnLevel, 13}, {zap.ErrorLevel, 17},
+		{zap.DPanicLevel, 21}, {zap.PanicLevel, 22}, {zap.FatalLevel, 23},
+	} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			z.Log(tc.level, "lookup")
+		}()
+		<-done
+		check(tc.level.String(), tc.severity)
 	}
 }

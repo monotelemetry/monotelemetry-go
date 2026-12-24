@@ -9,6 +9,7 @@ import (
 
 type Suppress struct{}
 type FieldsKey struct{}
+type LogSeverityKey struct{}
 
 func Caller(pc uintptr) map[string]string {
 	if pc == 0 {

@@ -9,6 +9,16 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+var severity = map[zapcore.Level]int{
+	zapcore.DebugLevel:  5,
+	zapcore.InfoLevel:   9,
+	zapcore.WarnLevel:   13,
+	zapcore.ErrorLevel:  17,
+	zapcore.DPanicLevel: 21,
+	zapcore.PanicLevel:  22,
+	zapcore.FatalLevel:  23,
+}
+
 type core struct {
 	ctx     context.Context
 	emitter *mtel.Emitter
@@ -40,7 +50,7 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 	if e.LoggerName != "" {
 		enc.Fields["logger"] = e.LoggerName
 	}
-	return logbridge.Emit(c.ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
+	return logbridge.Emit(c.ctx, c.emitter, e.Time, e.Caller.PC, severity[e.Level], e.Level.String(), e.Message, enc.Fields)
 }
 
 func (core) Sync() error { return nil }

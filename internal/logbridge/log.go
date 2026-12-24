@@ -2,6 +2,7 @@ package logbridge
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
@@ -9,13 +10,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, level, message string, body mtel.Fields) error {
+func Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, severity int, level, message string, body mtel.Fields) error {
 	name, _ := body["event.name"].(string)
 	if name == "" {
 		name = "log.record"
 	}
-	body["level"] = level
-	body["message"] = message
+	body[slog.LevelKey] = level
+	body[slog.MessageKey] = message
+	ctx = context.WithValue(ctx, bridge.LogSeverityKey{}, severity)
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		if _, ok := mtel.Get(ctx, "trace_id"); !ok {
 			ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
