@@ -6,13 +6,12 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 )
 
 type Fields map[string]any
@@ -56,7 +55,7 @@ func JSON(w io.Writer) Sink {
 	}
 }
 
-type fieldsKey struct{}
+type fieldsKey = bridge.FieldsKey
 
 func fields(ctx context.Context) map[string]string {
 	f, _ := ctx.Value(fieldsKey{}).(map[string]string)
@@ -89,27 +88,30 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
 	if e == nil || e.sink == nil {
 		return nil
 	}
-	source := make(map[string]string, len(e.source)+2)
+	var pcs [1]uintptr
+	runtime.Callers(3, pcs[:])
+	return e.Capture(ctx, Record{Name: name, Body: body, Source: bridge.Caller(pcs[0])})
+}
+
+func (e *Emitter) Capture(ctx context.Context, r Record) error {
+	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil {
+		return nil
+	}
+	if r.Time.IsZero() {
+		r.Time = time.Now()
+	}
+	r.Time = r.Time.UTC()
+	source := make(map[string]string, len(e.source)+len(r.Source))
 	maps.Copy(source, e.source)
-	if pc, file, line, ok := runtime.Caller(2); ok {
-		source["location"] = filepath.Base(file) + ":" + strconv.Itoa(line)
-		if fn := runtime.FuncForPC(pc); fn != nil {
-			path := fn.Name()
-			pkg, _, _ := strings.Cut(path[strings.LastIndexByte(path, '/')+1:], ".")
-			source["component"] = pkg
-		}
-	}
+	maps.Copy(source, r.Source)
+	r.Source = source
 	meta := fields(ctx)
-	inherited := make(map[string]string, len(meta))
+	inherited := make(map[string]string, len(meta)+len(r.Context))
 	maps.Copy(inherited, meta)
-	if body == nil {
-		body = Fields{}
+	maps.Copy(inherited, r.Context)
+	r.Context = inherited
+	if r.Body == nil {
+		r.Body = Fields{}
 	}
-	return e.sink(ctx, Record{
-		Time:    time.Now().UTC(),
-		Name:    name,
-		Source:  source,
-		Context: inherited,
-		Body:    body,
-	})
+	return e.sink(context.WithValue(ctx, bridge.Suppress{}, true), r)
 }

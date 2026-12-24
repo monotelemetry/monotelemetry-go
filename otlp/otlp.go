@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 	"go.opentelemetry.io/otel/trace"
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
@@ -90,7 +91,7 @@ func (s sender) export(ctx context.Context, records []*logs.ResourceLogs) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	target, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	target, cancel := context.WithTimeout(context.WithValue(context.Background(), bridge.Suppress{}, true), 5*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()

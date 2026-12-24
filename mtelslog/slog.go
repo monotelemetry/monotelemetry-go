@@ -1,0 +1,78 @@
+package mtelslog
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/internal/logbridge"
+)
+
+type attributes struct {
+	path  []string
+	attrs []slog.Attr
+}
+
+type handler struct {
+	emitter *mtel.Emitter
+	path    []string
+	bound   []attributes
+}
+
+func New(e *mtel.Emitter) slog.Handler { return handler{emitter: e} }
+
+func (handler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h handler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	h.bound = append(slices.Clip(h.bound), attributes{h.path, attrs})
+	return h
+}
+
+func (h handler) WithGroup(name string) slog.Handler {
+	if name != "" {
+		h.path = append(slices.Clip(h.path), name)
+	}
+	return h
+}
+
+func (h handler) Handle(ctx context.Context, r slog.Record) error {
+	body := mtel.Fields{}
+	for _, group := range h.bound {
+		for _, attr := range group.attrs {
+			put(body, group.path, attr)
+		}
+	}
+	r.Attrs(func(a slog.Attr) bool { put(body, h.path, a); return true })
+	return logbridge.Emit(ctx, h.emitter, r.Time, r.PC, strings.ToLower(r.Level.String()), r.Message, body)
+}
+
+func put(body mtel.Fields, path []string, a slog.Attr) {
+	v := a.Value.Resolve()
+	if v.Kind() == slog.KindGroup {
+		if a.Key != "" {
+			path = append(slices.Clip(path), a.Key)
+		}
+		for _, child := range v.Group() {
+			put(body, path, child)
+		}
+		return
+	}
+	if a.Key == "" && v.Equal(slog.Value{}) {
+		return
+	}
+	for _, name := range path {
+		group, ok := body[name].(mtel.Fields)
+		if !ok {
+			group = mtel.Fields{}
+			body[name] = group
+		}
+		body = group
+	}
+	if err, ok := v.Any().(error); ok {
+		body[a.Key] = err.Error()
+		return
+	}
+	body[a.Key] = v.Any()
+}
