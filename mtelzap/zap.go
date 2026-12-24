@@ -6,22 +6,14 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/logbridge"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
-
-var severity = map[zapcore.Level]int{
-	zapcore.DebugLevel:  5,
-	zapcore.InfoLevel:   9,
-	zapcore.WarnLevel:   13,
-	zapcore.ErrorLevel:  17,
-	zapcore.DPanicLevel: 21,
-	zapcore.PanicLevel:  22,
-	zapcore.FatalLevel:  23,
-}
 
 type core struct {
 	ctx     context.Context
 	emitter *mtel.Emitter
+	filter  zapcore.LevelEnabler
 	bound   []zapcore.Field
 }
 
@@ -35,13 +27,25 @@ func New(ctx context.Context, e *mtel.Emitter) zapcore.Core {
 	return core{ctx: ctx, emitter: e}
 }
 
+func Wrap(ctx context.Context, e *mtel.Emitter) zap.Option {
+	return zap.WrapCore(func(base zapcore.Core) zapcore.Core {
+		return zapcore.NewTee(base, core{ctx: ctx, emitter: e, filter: base})
+	})
+}
+
 func (c core) With(fields []zapcore.Field) zapcore.Core {
 	c.bound = append(slices.Clip(c.bound), fields...)
 	return c
 }
 
-func (core) Enabled(zapcore.Level) bool { return true }
+func (c core) Enabled(level zapcore.Level) bool {
+	return c.filter == nil || c.filter.Enabled(level)
+}
+
 func (c core) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if !c.Enabled(e.Level) {
+		return ce
+	}
 	return ce.AddCore(e, c)
 }
 
@@ -49,7 +53,6 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 	ctx := c.ctx
 	enc := zapcore.NewMapObjectEncoder()
 	var native logbridge.Fields
-	native.Severity = severity[e.Level]
 	var path []string
 	for _, fields := range [][]zapcore.Field{c.bound, fields} {
 		for _, f := range fields {

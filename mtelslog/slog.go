@@ -18,13 +18,20 @@ type attributes struct {
 
 type handler struct {
 	emitter *mtel.Emitter
+	filter  func(context.Context, slog.Level) bool
 	path    []string
 	bound   []attributes
 }
 
 func New(e *mtel.Emitter) slog.Handler { return handler{emitter: e} }
 
-func (handler) Enabled(context.Context, slog.Level) bool { return true }
+func Wrap(h slog.Handler, e *mtel.Emitter) slog.Handler {
+	return slog.NewMultiHandler(h, handler{emitter: e, filter: h.Enabled})
+}
+
+func (h handler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.filter == nil || h.filter(ctx, level)
+}
 
 func (h handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	h.bound = append(slices.Clip(h.bound), attributes{h.path, attrs})
@@ -47,7 +54,6 @@ func (h handler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 	r.Attrs(func(a slog.Attr) bool { put(body, h.path, a, &fields); return true })
-	fields.Severity = 9 + int(max(-8, min(15, r.Level)))
 	return fields.Emit(ctx, h.emitter, r.Time, r.PC, r.Level.String(), r.Message, body)
 }
 

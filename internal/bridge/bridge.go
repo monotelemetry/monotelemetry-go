@@ -15,7 +15,6 @@ type LogKey struct{}
 type SpanKey struct{}
 
 type Log struct {
-	Severity  int
 	Named     bool
 	ErrorPath []string
 	ErrorType string

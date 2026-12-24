@@ -1,0 +1,86 @@
+package duckdb_test
+
+import (
+	"database/sql"
+	"errors"
+	"math"
+	"os"
+	"testing"
+	"time"
+
+	driver "github.com/duckdb/duckdb-go/v2"
+	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/duckdb"
+)
+
+func TestDuckDBBatch(t *testing.T) {
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sink, err := duckdb.New(db, "memory.main.events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := mtel.With(t.Context(), "user_id", "U7")
+	defer sink.Shutdown(ctx)
+	emitter := mtel.New(map[string]string{"service": "comments"}, sink.Emit)
+	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
+		t.Fatal(err)
+	}
+	var failure *driver.Error
+	if err := sink.Flush(ctx); !errors.As(err, &failure) || failure.Type != driver.ErrorTypeCatalog {
+		t.Fatalf("expected a missing table error, got %v", err)
+	}
+	schema, err := os.ReadFile("../../duckdb/schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, string(schema)); err != nil {
+		t.Fatal(err)
+	}
+
+	at := time.Date(2026, 5, 14, 17, 12, 8, 123456789, time.FixedZone("UTC+8", 8*60*60))
+	stats := []any{uint64(math.MaxUint64), true, nil, mtel.Fields{"text": "O'Brien 的评论"}}
+	for i, mentions := range []int{2, 1} {
+		if err := emitter.Capture(ctx, mtel.Record{
+			Time: at.Add(time.Duration(i)),
+			Name: "comment.posted",
+			Body: mtel.Fields{"mentions": mentions, "stats": stats},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sink.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var first time.Time
+	var stored string
+	err = db.QueryRowContext(ctx, `SELECT time, to_json(body.stats)::VARCHAR
+FROM events
+WHERE name = 'comment.posted' AND context.user_id = 'U7'
+ORDER BY time LIMIT 1`).Scan(&first, &stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Equal(at) || stored != `[18446744073709551615,true,null,{"text":"O'Brien 的评论"}]` {
+		t.Fatal(first, stored)
+	}
+	if err := sink.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var minute time.Time
+	var comments, mentions int
+	err = db.QueryRowContext(ctx, `SELECT date_trunc('minute', time) AS minute,
+       count(*) AS comments, sum(body.mentions) AS mentions
+FROM events
+WHERE name = 'comment.posted' AND source.service = 'comments'
+GROUP BY minute`).Scan(&minute, &comments, &mentions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !minute.Equal(at.Truncate(time.Minute)) || comments != 2 || mentions != 3 {
+		t.Fatal(minute, comments, mentions)
+	}
+}

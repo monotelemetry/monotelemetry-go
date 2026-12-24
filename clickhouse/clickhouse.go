@@ -1,0 +1,35 @@
+package clickhouse
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+
+	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
+)
+
+type Sink = dbsink.Sink
+
+type Client interface {
+	InsertFormat(ctx context.Context, format, query string, data io.Reader) error
+}
+
+func New(conn Client, table string) (*Sink, error) {
+	if conn == nil {
+		return nil, errors.New("clickhouse: missing database connection")
+	}
+	if !dbsink.ValidTable(table, 2) {
+		return nil, errors.New("clickhouse: invalid table name")
+	}
+	table = "`" + strings.ReplaceAll(table, ".", "`.`") + "`"
+	query := "INSERT INTO " + table + ` (time, name, source, context, body)
+SETTINGS async_insert = 0,
+    date_time_input_format = 'best_effort',
+    date_time_overflow_behavior = 'throw',
+    input_format_json_read_objects_as_strings = 1`
+	return dbsink.New("clickhouse", func(ctx context.Context, rows dbsink.Batch) error {
+		return conn.InsertFormat(ctx, "JSONEachRow", query, bytes.NewReader(rows.NDJSON()))
+	}), nil
+}

@@ -7,96 +7,61 @@ import (
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
-	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"google.golang.org/grpc"
 )
 
 type Batch struct {
-	queue  chan *logs.ResourceLogs
-	done   chan struct{}
-	mu     sync.Mutex
-	closed bool
-	err    error
+	stream   stream
+	exporter *exporter
+	mu       sync.RWMutex
+	closed   bool
+	initErr  error
 }
 
 func BatchHTTP(endpoint string, options ...HTTPOption) (*Batch, error) {
-	send, err := httpSender(endpoint, options...)
+	e, err := httpExporter(endpoint, options...)
 	if err != nil {
 		return nil, err
 	}
-	return newBatch(send), nil
+	return newBatch(e), nil
 }
 
-func BatchGRPC(conn grpc.ClientConnInterface) *Batch {
-	return newBatch(grpcSender(conn))
+func BatchGRPC(conn *grpc.ClientConn) *Batch {
+	e, err := grpcExporter(conn)
+	if err != nil {
+		return &Batch{initErr: err}
+	}
+	return newBatch(e)
 }
 
-func newBatch(send sender) *Batch {
-	b := &Batch{queue: make(chan *logs.ResourceLogs, 1024), done: make(chan struct{})}
-	go b.run(send)
-	return b
+func newBatch(e *exporter) *Batch {
+	batch := sdklog.NewBatchProcessor(e, sdklog.WithMaxQueueSize(1024), sdklog.WithExportMaxBatchSize(128), sdklog.WithExportInterval(200*time.Millisecond))
+	return &Batch{stream: stream{processor: batch}, exporter: e}
 }
 
 func (b *Batch) Emit(ctx context.Context, r mtel.Record) error {
-	msg, err := encode(ctx, r)
-	if err != nil {
-		return err
+	if b.initErr != nil {
+		return b.initErr
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 	if b.closed {
 		return errors.New("otlp: batch closed")
 	}
-	select {
-	case b.queue <- msg:
-		return nil
-	default:
-		return errors.New("otlp: queue full")
-	}
+	return b.stream.emit(ctx, r)
 }
 
 func (b *Batch) Shutdown(ctx context.Context) error {
+	if b.initErr != nil {
+		return b.initErr
+	}
 	b.mu.Lock()
-	if !b.closed {
-		b.closed = true
-		close(b.queue)
-	}
+	b.closed = true
 	b.mu.Unlock()
-	select {
-	case <-b.done:
-		return b.err
-	case <-ctx.Done():
-		return ctx.Err()
+	err := b.stream.processor.Shutdown(ctx)
+	if failure := b.exporter.failure.Load(); failure != nil && !errors.Is(err, *failure) {
+		return errors.Join(*failure, err)
 	}
-}
-
-func (b *Batch) run(send sender) {
-	defer close(b.done)
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	records := make([]*logs.ResourceLogs, 0, 128)
-	for {
-		var closed bool
-		select {
-		case msg, ok := <-b.queue:
-			closed = !ok
-			if ok {
-				records = append(records, msg)
-				if len(records) < cap(records) {
-					continue
-				}
-			}
-		case <-tick.C:
-		}
-		if len(records) > 0 {
-			if err := send.export(context.Background(), records); err != nil && b.err == nil {
-				b.err = err
-			}
-			clear(records)
-			records = records[:0]
-		}
-		if closed {
-			return
-		}
-	}
+	return err
 }

@@ -36,7 +36,7 @@ func (f *Fields) Field(path []string, key string, err error) bool {
 func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, level, message string, body mtel.Fields) error {
 	name, _ := body["event.name"].(string)
 	if name == "" {
-		name = "log.record"
+		name = "log"
 	}
 	body[slog.LevelKey] = level
 	body[slog.MessageKey] = message

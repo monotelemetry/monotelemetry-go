@@ -257,24 +257,27 @@ func TestGRPCCollector(t *testing.T) {
 		}
 		var ack collector.ExportLogsServiceResponse
 		for _, resource := range req.ResourceLogs {
-			entry := resource.ScopeLogs[0].LogRecords[0]
-			attrs := values(entry.Attributes)
-			ctx := values(attrs["mtel.context"].GetKvlistValue().GetValues())
-			if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
-				t.Error(entry)
-			}
-			if entry.EventName == "cart.item_added" {
-				body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-				if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
-					t.Error(entry)
+			for _, scope := range resource.ScopeLogs {
+				for _, entry := range scope.LogRecords {
+					attrs := values(entry.Attributes)
+					ctx := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
+						t.Error(entry)
+					}
+					if entry.EventName == "cart.item_added" {
+						body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+						if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
+							t.Error(entry)
+						}
+					} else if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
+						t.Error("linked event without a valid span", entry)
+					}
+					if entry.EventName == "unsupported.event" {
+						ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}
+					}
+					received.Add(1)
 				}
-			} else if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
-				t.Error("linked event without a valid span", entry)
 			}
-			if entry.EventName == "unsupported.event" {
-				ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}
-			}
-			received.Add(1)
 		}
 		return stream.SendMsg(&ack)
 	}))
@@ -339,21 +342,29 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		n := 0
 		for _, resource := range req.ResourceLogs {
-			log := resource.ScopeLogs[0].LogRecords[0]
-			attrs := values(log.Attributes)
-			for _, key := range []string{"mtel.body", "mtel.source", "mtel.context"} {
-				if attrs[key].GetKvlistValue() == nil {
-					t.Errorf("missing %s", key)
+			for _, scope := range resource.ScopeLogs {
+				for _, log := range scope.LogRecords {
+					n++
+					attrs := values(log.Attributes)
+					for _, key := range []string{"mtel.body", "mtel.source", "mtel.context"} {
+						if attrs[key].GetKvlistValue() == nil {
+							t.Errorf("missing %s", key)
+						}
+					}
+					body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+					if log.EventName == "flag.evaluated" && body["index"].GetIntValue() < 3072 {
+						t.Error("retained an older event instead of the latest 1024")
+					}
+					if log.EventName == "flag.evaluated" && body["tags"].GetArrayValue().Values[0].GetStringValue() != "original" {
+						t.Error("exported a later mutation")
+					}
 				}
-			}
-			body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-			if log.EventName == "flag.evaluated" && body["tags"].GetArrayValue().Values[0].GetStringValue() != "original" {
-				t.Error("exported a later mutation")
 			}
 		}
 		mu.Lock()
-		sizes = append(sizes, len(req.ResourceLogs))
+		sizes = append(sizes, n)
 		mu.Unlock()
 		first.Do(func() { close(started); <-release })
 		w.WriteHeader(http.StatusOK)
@@ -376,20 +387,13 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	accepted := 1
-	for ; accepted < 4096; accepted++ {
+	for i := range 4096 {
 		tags := []string{"original"}
-		err := service.Event(ctx, "flag.evaluated", mtel.Fields{"tags": tags})
+		err := service.Event(ctx, "flag.evaluated", mtel.Fields{"tags": tags, "index": i})
 		tags[0] = "modified"
 		if err != nil {
-			if !strings.Contains(err.Error(), "full") {
-				t.Fatal(err)
-			}
-			break
+			t.Fatal(err)
 		}
-	}
-	if accepted == 1 || accepted == 4096 {
-		t.Fatalf("accepted %d while collector stalled", accepted)
 	}
 	resume()
 	if err := batch.Shutdown(ctx); err != nil {
@@ -404,8 +408,8 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	for _, n := range sizes {
 		received += n
 	}
-	if received != accepted || len(sizes) >= received {
-		t.Fatalf("accepted %d, got batches %v", accepted, sizes)
+	if received != 1025 || len(sizes) >= received {
+		t.Fatalf("got %d records in batches %v", received, sizes)
 	}
 }
 
