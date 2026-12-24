@@ -1,0 +1,158 @@
+package otlp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/monotelemetry/monotelemetry-go"
+	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
+	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	resource "go.opentelemetry.io/proto/slim/otlp/resource/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+func HTTP(endpoint string) (mtel.Sink, error) {
+	target, err := url.Parse(endpoint)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+		return nil, errors.New("otlp: expected an HTTP or HTTPS endpoint")
+	}
+	if !strings.HasSuffix(target.Path, "/v1/logs") {
+		target = target.JoinPath("v1/logs")
+	}
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return func(ctx context.Context, r mtel.Record) error {
+		msg, err := encode(r)
+		if err != nil {
+			return err
+		}
+		data, err := proto.Marshal(&collector.ExportLogsServiceRequest{ResourceLogs: []*logs.ResourceLogs{msg}})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/x-protobuf")
+		res, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return fmt.Errorf("otlp: %s", res.Status)
+		}
+		response, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		if err != nil {
+			return err
+		}
+		var ack collector.ExportLogsServiceResponse
+		if err := proto.Unmarshal(response, &ack); err != nil {
+			return err
+		}
+		if ps := ack.PartialSuccess; ps.GetRejectedLogRecords() > 0 {
+			return fmt.Errorf("otlp: %d rejected log records: %s", ps.RejectedLogRecords, ps.ErrorMessage)
+		}
+		return nil
+	}, nil
+}
+
+var aliases = map[string]string{
+	"service": "service.name", "version": "service.version", "instance_id": "service.instance.id",
+	"region": "cloud.region", "env": "deployment.environment.name",
+}
+
+func encode(r mtel.Record) (*logs.ResourceLogs, error) {
+	attrs := make(map[string]any, len(r.Context)+len(r.Body)+3)
+	for k, v := range r.Context {
+		attrs[k] = v
+	}
+	source := make(map[string]any, len(r.Source))
+	for k, v := range r.Source {
+		switch k {
+		case "component":
+			attrs[k] = v
+		case "location":
+			if i := strings.LastIndexByte(v, ':'); i >= 0 {
+				if n, err := strconv.ParseUint(v[i+1:], 10, 32); err == nil {
+					attrs["code.line.number"] = int64(n)
+					v = v[:i]
+				}
+			}
+			attrs["code.file.path"] = v
+		default:
+			if canonical, ok := aliases[k]; ok {
+				if _, set := r.Source[canonical]; set {
+					continue
+				}
+				k = canonical
+			}
+			source[k] = v
+		}
+	}
+	if len(r.Body) > 0 {
+		data, err := json.Marshal(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		d := json.NewDecoder(bytes.NewReader(data))
+		d.UseNumber()
+		if err := d.Decode(&attrs); err != nil {
+			return nil, err
+		}
+	}
+	log := &logs.LogRecord{TimeUnixNano: uint64(r.Time.UnixNano()), EventName: r.Name, Attributes: attributes(attrs)}
+	return &logs.ResourceLogs{
+		Resource:  &resource.Resource{Attributes: attributes(source)},
+		ScopeLogs: []*logs.ScopeLogs{{Scope: &common.InstrumentationScope{Name: "monotelemetry"}, LogRecords: []*logs.LogRecord{log}}},
+	}, nil
+}
+
+func attributes(m map[string]any) []*common.KeyValue {
+	out := make([]*common.KeyValue, 0, len(m))
+	for k, v := range m {
+		out = append(out, &common.KeyValue{Key: k, Value: value(v)})
+	}
+	return out
+}
+
+func value(v any) *common.AnyValue {
+	var out common.AnyValue
+	switch x := v.(type) {
+	case string:
+		out.Value = &common.AnyValue_StringValue{StringValue: x}
+	case bool:
+		out.Value = &common.AnyValue_BoolValue{BoolValue: x}
+	case int64:
+		out.Value = &common.AnyValue_IntValue{IntValue: x}
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			out.Value = &common.AnyValue_IntValue{IntValue: n}
+		} else if f, err := x.Float64(); err == nil && strings.ContainsAny(string(x), ".eE") {
+			out.Value = &common.AnyValue_DoubleValue{DoubleValue: f}
+		} else {
+			out.Value = &common.AnyValue_StringValue{StringValue: x.String()}
+		}
+	case []any:
+		a := make([]*common.AnyValue, len(x))
+		for i, item := range x {
+			a[i] = value(item)
+		}
+		out.Value = &common.AnyValue_ArrayValue{ArrayValue: &common.ArrayValue{Values: a}}
+	case map[string]any:
+		out.Value = &common.AnyValue_KvlistValue{KvlistValue: &common.KeyValueList{Values: attributes(x)}}
+	case nil:
+		out.Value = &common.AnyValue_StringValue{StringValue: "null"}
+	}
+	return &out
+}

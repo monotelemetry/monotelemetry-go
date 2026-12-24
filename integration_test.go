@@ -1,0 +1,215 @@
+package mtel_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/mtelgrpc"
+	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
+	"github.com/monotelemetry/monotelemetry-go/otlp"
+	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
+	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	pb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/proto"
+)
+
+type monitor struct {
+	pb.UnimplementedHealthServer
+	service *mtel.Emitter
+}
+
+func (s monitor) Check(ctx context.Context, r *pb.HealthCheckRequest) (*pb.HealthCheckResponse, error) {
+	err := s.service.Event(ctx, "service.checked", mtel.Fields{"target": r.Service, "readings": []int{1, 2}, "priority": 9})
+	return &pb.HealthCheckResponse{Status: pb.HealthCheckResponse_SERVING}, err
+}
+
+func (s monitor) Watch(r *pb.HealthCheckRequest, stream pb.Health_WatchServer) error {
+	if err := s.service.Event(stream.Context(), "service.watched", mtel.Fields{"target": r.Service}); err != nil {
+		return err
+	}
+	return stream.Send(&pb.HealthCheckResponse{Status: pb.HealthCheckResponse_SERVING})
+}
+
+func TestHTTPToGRPCToCollector(t *testing.T) {
+	const clients = 12
+	const note = "中文, = 50%"
+	received := make(chan *collector.ExportLogsServiceRequest, clients*2)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/logs" || r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-protobuf" || r.Header.Get("Baggage") != "" {
+			t.Errorf("wrong request: %s %s %v", r.Method, r.URL, r.Header)
+		}
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var req collector.ExportLogsServiceRequest
+		if err := proto.Unmarshal(payload, &req); err != nil {
+			t.Error(err)
+			return
+		}
+		received <- &req
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	defer receiver.Close()
+	sink, err := otlp.HTTP(receiver.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := mtel.New(map[string]string{"service": "monitor", "env": "test"}, sink)
+	p := mtel.Baggage("request_id", "note", "priority")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.StatsHandler(mtelgrpc.NewServerHandler(p)))
+	pb.RegisterHealthServer(server, monitor{service: service})
+	go server.Serve(listener)
+	defer server.Stop()
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler(p)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	probe := pb.NewHealthClient(conn)
+	gateway := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := mtel.With(r.Context(), "local", "private")
+		req := &pb.HealthCheckRequest{Service: r.URL.Path[1:]}
+		if _, err := probe.Check(ctx, req); err != nil {
+			t.Error(err)
+			return
+		}
+		stream, err := probe.Watch(ctx, req)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := stream.Recv(); err != nil {
+			t.Error(err)
+		}
+	}), p))
+	defer gateway.Close()
+	client := &http.Client{Transport: mtelhttp.Transport(nil, mtel.Baggage("request_id", "note", "priority", "private")), Timeout: 10 * time.Second}
+	ctx := mtel.With(t.Context(), "note", note)
+	ctx = mtel.With(ctx, "private", "local-only")
+	var wg sync.WaitGroup
+	for i := range clients {
+		wg.Go(func() {
+			target := fmt.Sprintf("t%d", i)
+			req, err := http.NewRequestWithContext(mtel.With(ctx, "request_id", target), "GET", gateway.URL+"/"+target, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Add("Baggage", "priority=normal;source=test")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			if len(req.Header.Values("Baggage")) != 1 {
+				t.Error("mutated request")
+			}
+		})
+	}
+	wg.Wait()
+	if len(received) != clients*2 {
+		t.Fatalf("got %d OTLP exports", len(received))
+	}
+	names := map[string]int{}
+	for range clients * 2 {
+		req := <-received
+		resource := req.ResourceLogs[0]
+		fields := map[string]*common.AnyValue{}
+		for _, kv := range resource.Resource.Attributes {
+			fields[kv.Key] = kv.Value
+		}
+		if fields["service.name"].GetStringValue() != "monitor" || fields["deployment.environment.name"].GetStringValue() != "test" {
+			t.Fatal(resource)
+		}
+		log := resource.ScopeLogs[0].LogRecords[0]
+		names[log.EventName]++
+		for _, kv := range log.Attributes {
+			fields[kv.Key] = kv.Value
+		}
+		if fields["note"].GetStringValue() != note || fields["request_id"].GetStringValue() != fields["target"].GetStringValue() || fields["local"] != nil || fields["private"] != nil {
+			t.Fatal(log)
+		}
+		if log.TimeUnixNano == 0 || fields["code.line.number"].GetIntValue() == 0 || fields["code.file.path"].GetStringValue() != "integration_test.go" {
+			t.Fatal(log)
+		}
+		if log.EventName == "service.checked" && (fields["priority"].GetIntValue() != 9 || len(fields["readings"].GetArrayValue().Values) != 2) {
+			t.Fatal(log)
+		}
+		if log.EventName == "service.watched" && fields["priority"].GetStringValue() != "normal" {
+			t.Fatal(log)
+		}
+	}
+	if names["service.watched"] != clients || names["service.checked"] != clients {
+		t.Fatal(names)
+	}
+}
+
+func TestHTTPRedirectsAndJSON(t *testing.T) {
+	var out bytes.Buffer
+	mtel.SetDefault(mtel.New(map[string]string{"service": "receiver"}, mtel.JSON(&out)))
+	defer mtel.SetDefault(nil)
+	p := mtel.Baggage("user_id")
+	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := mtel.Event(r.Context(), "request.received", nil); err != nil {
+			t.Error(err)
+		}
+	}), p))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	client := &http.Client{Transport: mtelhttp.Transport(nil, p)}
+	ctx := mtel.With(t.Context(), "user_id", "U7")
+	for _, endpoint := range []string{target.URL, redirect.URL} {
+		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	sink, err := otlp.HTTP(redirect.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mtel.New(nil, sink).Event(ctx, "private.event", nil); err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("unexpected redirect: %v", err)
+	}
+	d := json.NewDecoder(&out)
+	for _, id := range []string{"U7", ""} {
+		var r mtel.Record
+		if err := d.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Context == nil || r.Context["user_id"] != id || r.Body == nil || r.Source["service"] != "receiver" || r.Name != "request.received" {
+			t.Fatal(r)
+		}
+	}
+	if d.Decode(new(mtel.Record)) != io.EOF {
+		t.Fatal("collector redirected")
+	}
+}
