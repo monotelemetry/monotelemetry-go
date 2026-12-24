@@ -18,6 +18,7 @@ import (
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 	resource "go.opentelemetry.io/proto/slim/otlp/resource/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -29,13 +30,9 @@ func HTTP(endpoint string) (mtel.Sink, error) {
 	if !strings.HasSuffix(target.Path, "/v1/logs") {
 		target = target.JoinPath("v1/logs")
 	}
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return func(ctx context.Context, r mtel.Record) error {
-		msg, err := encode(r)
-		if err != nil {
-			return err
-		}
-		data, err := proto.Marshal(&collector.ExportLogsServiceRequest{ResourceLogs: []*logs.ResourceLogs{msg}})
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return exporter(func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
+		data, err := proto.Marshal(request)
 		if err != nil {
 			return err
 		}
@@ -56,15 +53,38 @@ func HTTP(endpoint string) (mtel.Sink, error) {
 		if err != nil {
 			return err
 		}
+		return proto.Unmarshal(response, ack)
+	}), nil
+}
+
+func GRPC(conn grpc.ClientConnInterface) mtel.Sink {
+	return exporter(func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
+		return conn.Invoke(ctx, "/opentelemetry.proto.collector.logs.v1.LogsService/Export", request, ack, grpc.StaticMethod())
+	})
+}
+
+func exporter(send func(context.Context, *collector.ExportLogsServiceRequest, *collector.ExportLogsServiceResponse) error) mtel.Sink {
+	return func(ctx context.Context, r mtel.Record) error {
+		msg, err := encode(r)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		target, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
 		var ack collector.ExportLogsServiceResponse
-		if err := proto.Unmarshal(response, &ack); err != nil {
+		if err := send(target, &collector.ExportLogsServiceRequest{ResourceLogs: []*logs.ResourceLogs{msg}}, &ack); err != nil {
 			return err
 		}
 		if ps := ack.PartialSuccess; ps.GetRejectedLogRecords() > 0 {
 			return fmt.Errorf("otlp: %d rejected log records: %s", ps.RejectedLogRecords, ps.ErrorMessage)
 		}
 		return nil
-	}, nil
+	}
 }
 
 var aliases = map[string]string{

@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	pb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -211,5 +212,55 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 	}
 	if d.Decode(new(mtel.Record)) != io.EOF {
 		t.Fatal("collector redirected")
+	}
+}
+
+func TestGRPCCollector(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		if method, _ := grpc.MethodFromServerStream(stream); method != "/opentelemetry.proto.collector.logs.v1.LogsService/Export" {
+			t.Error(method)
+		}
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		if len(md.Get("baggage")) > 0 || len(md.Get("authorization")) > 0 {
+			t.Error("application metadata sent to collector")
+		}
+		var req collector.ExportLogsServiceRequest
+		if err := stream.RecvMsg(&req); err != nil {
+			return err
+		}
+		entry := req.ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+		var ack collector.ExportLogsServiceResponse
+		if entry.EventName == "cart.item_added" {
+			values := map[string]*common.AnyValue{}
+			for _, kv := range entry.Attributes {
+				values[kv.Key] = kv.Value
+			}
+			if values["user_id"].GetStringValue() != "U7" || values["quantity"].GetIntValue() != 2 {
+				t.Error(entry)
+			}
+		} else {
+			ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}
+		}
+		return stream.SendMsg(&ack)
+	}))
+	go server.Serve(listener)
+	defer server.Stop()
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler(mtel.Baggage("user_id"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	emitter := mtel.New(map[string]string{"service": "frontend"}, otlp.GRPC(conn))
+	ctx := mtel.With(t.Context(), "user_id", "U7")
+	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "client-test")
+	if err := emitter.Event(ctx, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := emitter.Event(ctx, "unsupported.event", nil); err == nil || !strings.Contains(err.Error(), "record rejected") {
+		t.Fatalf("missing rejection: %v", err)
 	}
 }
