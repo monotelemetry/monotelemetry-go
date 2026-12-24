@@ -90,7 +90,8 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
 	}
 	var pcs [1]uintptr
 	runtime.Callers(3, pcs[:])
-	return e.Capture(ctx, Record{Name: name, Body: body, Source: bridge.Caller(pcs[0])})
+	ctx, source := bridge.Caller(ctx, pcs[0])
+	return e.Capture(ctx, Record{Name: name, Body: body, Source: source})
 }
 
 func (e *Emitter) Capture(ctx context.Context, r Record) error {

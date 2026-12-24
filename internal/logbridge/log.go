@@ -3,6 +3,8 @@ package logbridge
 import (
 	"context"
 	"log/slog"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
@@ -10,14 +12,47 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, severity int, level, message string, body mtel.Fields) error {
+type Fields struct {
+	bridge.Log
+	errorType string
+}
+
+func (f *Fields) Field(path []string, key string, err error) bool {
+	if len(path) == 0 && (key == slog.LevelKey || key == slog.MessageKey) {
+		return false
+	}
+	if err != nil {
+		v := reflect.ValueOf(err)
+		if v.Kind() != reflect.Pointer || !v.IsNil() {
+			f.errorType = v.Type().String()
+			f.ErrorPath = append(slices.Clip(path), key)
+			return true
+		}
+	}
+	if len(f.ErrorPath) > len(path) && f.ErrorPath[len(path)] == key && slices.Equal(f.ErrorPath[:len(path)], path) {
+		f.errorType = ""
+		f.ErrorPath = nil
+	}
+	return false
+}
+
+func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, level, message string, body mtel.Fields) error {
 	name, _ := body["event.name"].(string)
 	if name == "" {
 		name = "log.record"
 	}
 	body[slog.LevelKey] = level
 	body[slog.MessageKey] = message
-	ctx = context.WithValue(ctx, bridge.LogSeverityKey{}, severity)
+	if f.errorType != "" {
+		for _, key := range []string{"error_type", "exception_type"} {
+			if _, exists := body[key]; !exists {
+				body[key] = f.errorType
+				f.TypeKey = key
+				break
+			}
+		}
+	}
+	ctx = context.WithValue(ctx, bridge.LogKey{}, f.Log)
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		if _, ok := mtel.Get(ctx, "trace_id"); !ok {
 			ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
@@ -26,5 +61,6 @@ func Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, 
 			ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
 		}
 	}
-	return emitter.Capture(ctx, mtel.Record{Time: at, Name: name, Body: body, Source: bridge.Caller(pc)})
+	ctx, source := bridge.Caller(ctx, pc)
+	return emitter.Capture(ctx, mtel.Record{Time: at, Name: name, Body: body, Source: source})
 }

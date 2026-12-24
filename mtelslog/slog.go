@@ -38,24 +38,25 @@ func (h handler) WithGroup(name string) slog.Handler {
 
 func (h handler) Handle(ctx context.Context, r slog.Record) error {
 	body := mtel.Fields{}
+	var fields logbridge.Fields
 	for _, group := range h.bound {
 		for _, attr := range group.attrs {
-			put(body, group.path, attr)
+			put(body, group.path, attr, &fields)
 		}
 	}
-	r.Attrs(func(a slog.Attr) bool { put(body, h.path, a); return true })
-	severity := 9 + int(max(-8, min(15, r.Level)))
-	return logbridge.Emit(ctx, h.emitter, r.Time, r.PC, severity, r.Level.String(), r.Message, body)
+	r.Attrs(func(a slog.Attr) bool { put(body, h.path, a, &fields); return true })
+	fields.Severity = 9 + int(max(-8, min(15, r.Level)))
+	return fields.Emit(ctx, h.emitter, r.Time, r.PC, r.Level.String(), r.Message, body)
 }
 
-func put(body mtel.Fields, path []string, a slog.Attr) {
+func put(body mtel.Fields, path []string, a slog.Attr, fields *logbridge.Fields) {
 	v := a.Value.Resolve()
 	if v.Kind() == slog.KindGroup {
 		if a.Key != "" {
 			path = append(slices.Clip(path), a.Key)
 		}
 		for _, child := range v.Group() {
-			put(body, path, child)
+			put(body, path, child, fields)
 		}
 		return
 	}
@@ -70,7 +71,8 @@ func put(body mtel.Fields, path []string, a slog.Attr) {
 		}
 		body = group
 	}
-	if err, ok := v.Any().(error); ok {
+	err, _ := v.Any().(error)
+	if fields.Field(path, a.Key, err) {
 		body[a.Key] = err.Error()
 		return
 	}

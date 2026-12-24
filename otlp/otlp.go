@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -108,18 +109,41 @@ func (s sender) export(ctx context.Context, records []*logs.ResourceLogs) error 
 
 var aliases = map[string]string{
 	"service": "service.name", "version": "service.version", "instance_id": "service.instance.id",
-	"region": "cloud.region", "env": "deployment.environment.name",
+	"region": "cloud.region", "env": "deployment.environment.name", "zone": "cloud.availability_zone",
+	"host": "host.name", "process_id": "process.pid", "cluster": "k8s.cluster.name",
+	"namespace": "k8s.namespace.name", "pod": "k8s.pod.name", "container": "k8s.container.name",
+}
+
+func codeLocation(location string) (string, int64) {
+	i := strings.LastIndexByte(location, ':')
+	if i <= 0 {
+		return "", 0
+	}
+	file := location[:i]
+	line, err := strconv.ParseUint(location[i+1:], 10, 63)
+	if err != nil || line == 0 || strings.TrimSpace(file) == "" || strings.HasSuffix(file, ":") {
+		return "", 0
+	}
+	if j := strings.LastIndexByte(file, ':'); j >= 0 {
+		if _, err := strconv.ParseUint(file[j+1:], 10, 64); err == nil {
+			return "", 0
+		}
+	}
+	return file, int64(line)
 }
 
 func encode(ctx context.Context, r mtel.Record) (*logs.ResourceLogs, error) {
-	var body map[string]any
-	if len(r.Body) > 0 {
+	observed := time.Now()
+	span, isSpan := ctx.Value(bridge.SpanKey{}).(bridge.Span)
+	body := map[string]any(r.Body)
+	if !isSpan && len(body) > 0 {
 		data, err := json.Marshal(r.Body)
 		if err != nil {
 			return nil, err
 		}
 		d := json.NewDecoder(bytes.NewReader(data))
 		d.UseNumber()
+		body = nil
 		if err := d.Decode(&body); err != nil {
 			return nil, err
 		}
@@ -129,33 +153,87 @@ func encode(ctx context.Context, r mtel.Record) (*logs.ResourceLogs, error) {
 		"mtel.source":  r.Source,
 		"mtel.context": r.Context,
 	}
-	if file := r.Source["location"]; file != "" {
-		if i := strings.LastIndexByte(file, ':'); i >= 0 {
-			if line, err := strconv.ParseUint(file[i+1:], 10, 32); err == nil {
-				attrs["code.line.number"] = int64(line)
-				file = file[:i]
+	if file, line := codeLocation(r.Source["location"]); line > 0 {
+		attrs["code.file.path"] = file
+		attrs["code.line.number"] = line
+		if fn, ok := ctx.Value(bridge.FunctionKey{}).(string); ok {
+			attrs["code.function.name"] = fn
+		}
+	}
+	source := make(map[string]any)
+	for key, canonical := range aliases {
+		text := r.Source[canonical]
+		if text == "" {
+			text = r.Source[key]
+			if key == "env" && text == "prod" {
+				text = "production"
 			}
 		}
-		attrs["code.file.path"] = file
-	}
-	source := make(map[string]string)
-	for key, canonical := range aliases {
-		if v, ok := r.Source[canonical]; ok {
-			source[canonical] = v
-		} else if v, ok := r.Source[key]; ok {
-			source[canonical] = v
+		if text == "" {
+			continue
 		}
+		if key == "process_id" {
+			if pid, err := strconv.ParseUint(text, 10, 63); err == nil && pid > 0 {
+				source[canonical] = int64(pid)
+			}
+			continue
+		}
+		source[canonical] = text
 	}
-	log := &logs.LogRecord{TimeUnixNano: uint64(r.Time.UnixNano()), EventName: r.Name, Attributes: attributes(attrs)}
-	if severity, ok := ctx.Value(bridge.LogSeverityKey{}).(int); ok {
+	scope := &common.InstrumentationScope{Name: "monotelemetry"}
+	log := &logs.LogRecord{TimeUnixNano: uint64(r.Time.UnixNano()), ObservedTimeUnixNano: uint64(observed.UnixNano()), EventName: r.Name}
+	if native, ok := ctx.Value(bridge.LogKey{}).(bridge.Log); ok {
 		if level, ok := body[slog.LevelKey].(string); ok {
-			log.SeverityNumber = logs.SeverityNumber(severity)
+			log.SeverityNumber = logs.SeverityNumber(native.Severity)
 			log.SeverityText = level
 		}
 		if msg, ok := body[slog.MessageKey].(string); ok {
 			log.Body = value(msg)
 		}
+		if name, ok := body["logger"].(string); native.Named && ok {
+			scope.Name = name
+		}
+		if len(native.ErrorPath) > 0 {
+			var message any = body
+			for _, key := range native.ErrorPath {
+				fields, _ := message.(map[string]any)
+				message = fields[key]
+			}
+			if msg, ok := message.(string); ok {
+				attrs["exception.message"] = msg
+			}
+			if kind, ok := body[native.TypeKey].(string); native.TypeKey != "" && ok {
+				attrs["exception.type"] = kind
+			}
+			if stack, ok := body["stacktrace"].(string); native.Stack && ok {
+				attrs["exception.stacktrace"] = stack
+			}
+		}
 	}
+	if isSpan {
+		scope.Name = span.Scope
+		scope.Version = span.Version
+		scope.Attributes = attributes(span.ScopeAttributes)
+		for k, v := range span.Resource {
+			if k == "service.name" && source[k] != nil {
+				if name, ok := v.(string); ok && strings.HasPrefix(name, "unknown_service:") {
+					continue
+				}
+			}
+			source[k] = v
+		}
+		original := body
+		if !span.Event {
+			original, _ = body["attributes"].(map[string]any)
+		}
+		for k, v := range original {
+			if _, exists := attrs[k]; !exists {
+				attrs[k] = v
+			}
+		}
+		log.DroppedAttributesCount = uint32(span.DroppedAttributes)
+	}
+	log.Attributes = attributes(attrs)
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		traceID, spanID := sc.TraceID(), sc.SpanID()
 		log.TraceId = traceID[:]
@@ -164,7 +242,8 @@ func encode(ctx context.Context, r mtel.Record) (*logs.ResourceLogs, error) {
 	}
 	return &logs.ResourceLogs{
 		Resource:  &resource.Resource{Attributes: attributes(source)},
-		ScopeLogs: []*logs.ScopeLogs{{Scope: &common.InstrumentationScope{Name: "monotelemetry"}, LogRecords: []*logs.LogRecord{log}}},
+		SchemaUrl: span.ResourceSchema,
+		ScopeLogs: []*logs.ScopeLogs{{Scope: scope, SchemaUrl: span.ScopeSchema, LogRecords: []*logs.LogRecord{log}}},
 	}, nil
 }
 
@@ -183,6 +262,12 @@ func value(v any) *common.AnyValue {
 		out.Value = &common.AnyValue_StringValue{StringValue: x}
 	case bool:
 		out.Value = &common.AnyValue_BoolValue{BoolValue: x}
+	case int:
+		out.Value = &common.AnyValue_IntValue{IntValue: int64(x)}
+	case float64:
+		out.Value = &common.AnyValue_DoubleValue{DoubleValue: x}
+	case []byte:
+		out.Value = &common.AnyValue_BytesValue{BytesValue: x}
 	case int64:
 		out.Value = &common.AnyValue_IntValue{IntValue: x}
 	case json.Number:
@@ -193,16 +278,20 @@ func value(v any) *common.AnyValue {
 		} else {
 			out.Value = &common.AnyValue_StringValue{StringValue: x.String()}
 		}
-	case []any:
-		a := make([]*common.AnyValue, len(x))
-		for i, item := range x {
-			a[i] = value(item)
-		}
-		out.Value = &common.AnyValue_ArrayValue{ArrayValue: &common.ArrayValue{Values: a}}
+	case mtel.Fields:
+		out.Value = &common.AnyValue_KvlistValue{KvlistValue: &common.KeyValueList{Values: attributes(x)}}
 	case map[string]string:
 		out.Value = &common.AnyValue_KvlistValue{KvlistValue: &common.KeyValueList{Values: attributes(x)}}
 	case map[string]any:
 		out.Value = &common.AnyValue_KvlistValue{KvlistValue: &common.KeyValueList{Values: attributes(x)}}
+	default:
+		if list := reflect.ValueOf(v); list.Kind() == reflect.Slice {
+			a := make([]*common.AnyValue, list.Len())
+			for i := range a {
+				a[i] = value(list.Index(i).Interface())
+			}
+			out.Value = &common.AnyValue_ArrayValue{ArrayValue: &common.ArrayValue{Values: a}}
+		}
 	}
 	return &out
 }

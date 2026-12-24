@@ -18,6 +18,7 @@ import (
 	"github.com/monotelemetry/monotelemetry-go/otlp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
@@ -27,8 +28,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func logReceiver(t *testing.T) (string, <-chan *logs.LogRecord) {
-	records := make(chan *logs.LogRecord, 16)
+func logReceiver(t *testing.T) (string, <-chan *logs.ResourceLogs) {
+	records := make(chan *logs.ResourceLogs, 16)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -41,7 +42,7 @@ func logReceiver(t *testing.T) (string, <-chan *logs.LogRecord) {
 			return
 		}
 		for _, resource := range req.ResourceLogs {
-			records <- resource.ScopeLogs[0].LogRecords[0]
+			records <- resource
 		}
 		w.WriteHeader(200)
 	}))
@@ -120,7 +121,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		t.Fatalf("got %d records", len(records))
 	}
 	for i, name := range []string{"log.record", "log.record", "log.record", "stock.adjusted"} {
-		entry := <-records
+		entry := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(entry.Attributes)
 		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
 		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
@@ -157,7 +158,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		}
 	}
 	for i, name := range []string{"span.started", "log.record", "span.ended", "span.started", "span.ended"} {
-		entry := <-records
+		entry := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(entry.Attributes)
 		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
 		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
@@ -232,7 +233,7 @@ func TestNativeLogLevelsToCollector(t *testing.T) {
 		if len(records) != 1 {
 			t.Fatalf("expected one record for %s, got %d", level, len(records))
 		}
-		entry := <-records
+		entry := (<-records).ScopeLogs[0].LogRecords[0]
 		checkNativeLog(t, entry, severity, level, "filtered")
 		attrs := values(entry.Attributes)
 		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
@@ -269,5 +270,205 @@ func TestNativeLogLevelsToCollector(t *testing.T) {
 		}()
 		<-done
 		check(tc.level.String(), tc.severity)
+	}
+}
+
+func TestErrorProvenanceToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	batch, err := otlp.BatchHTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emitter := mtel.New(nil, func(ctx context.Context, r mtel.Record) error {
+		if payload, ok := r.Body["payload"].(mtel.Fields); ok {
+			payload["cause"] = "filtered"
+		}
+		return batch.Emit(ctx, r)
+	})
+	business := mtel.With(mtel.With(t.Context(), "trace_id", "order-id"), "span_id", "stage-id")
+	traceID, spanID := trace.TraceID{1}, trace.SpanID{2}
+	ctx := trace.ContextWithSpanContext(business, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: 0x81}))
+	logger := slog.New(mtelslog.New(emitter))
+	logger.WithGroup("payload").InfoContext(ctx, "handled", slog.Any("cause", errors.New("private")))
+	zap.New(mtelzap.New(ctx, emitter), zap.AddStacktrace(zap.ErrorLevel)).Named("cache").With(zap.Error(io.EOF)).Error("read", zap.String("error_type", "business"))
+	logger.ErrorContext(ctx, "not an exception", "err", "timeout", "error.type", "domain", "error_type", "business", "exception.type", "custom", "http.method", "VERIFY")
+	if err := emitter.Event(business, "exception", mtel.Fields{"error.type": "domain", "error_type": "business", "exception.type": "custom", "trace_id": traceID.String(), "span_id": spanID.String()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 4 {
+		t.Fatal(len(records))
+	}
+	for i := range 4 {
+		scope := (<-records).ScopeLogs[0]
+		entry := scope.LogRecords[0]
+		attrs := values(entry.Attributes)
+		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		if attrs["error.type"] != nil || attrs["http.method"] != nil || inherited["trace_id"].GetStringValue() != "order-id" || inherited["span_id"].GetStringValue() != "stage-id" {
+			t.Fatal(entry)
+		}
+		if i < 3 && (!bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != 0x81) {
+			t.Fatal(entry)
+		}
+		switch i {
+		case 0:
+			if attrs["exception.message"].GetStringValue() != "filtered" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || body["error_type"].GetStringValue() != "*errors.errorString" {
+				t.Fatal(entry)
+			}
+		case 1:
+			if scope.Scope.Name != "cache" || attrs["exception.message"].GetStringValue() != "EOF" || body["error"].GetStringValue() != "EOF" || body["error_type"].GetStringValue() != "business" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.stacktrace"].GetStringValue() == "" {
+				t.Fatal(scope)
+			}
+		default:
+			if attrs["exception.type"] != nil || attrs["exception.message"] != nil || body["error.type"].GetStringValue() != "domain" || body["exception.type"].GetStringValue() != "custom" {
+				t.Fatal(entry)
+			}
+			if i == 3 && (len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0) {
+				t.Fatal(entry)
+			}
+		}
+	}
+}
+
+func TestNativeSpanMetadataToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	send, err := otlp.HTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emitter := mtel.New(map[string]string{"service": "local", "region": "east"}, func(ctx context.Context, r mtel.Record) error {
+		if r.Name == "exception" {
+			r.Body["exception.message"] = "filtered"
+		}
+		return send(ctx, r)
+	})
+	limits := sdktrace.NewSpanLimits()
+	limits.AttributeCountLimit = 4
+	limits.EventCountLimit = 2
+	limits.AttributePerEventCountLimit = 3
+	limits.LinkCountLimit = 1
+	limits.AttributePerLinkCountLimit = 1
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithRawSpanLimits(limits),
+		sdktrace.WithResource(resource.NewWithAttributes("https://example.org/resource", attribute.String("service.name", "native"), attribute.Int("process.pid", 7))),
+		sdktrace.WithSpanProcessor(mteltrace.NewProcessor(emitter)),
+	)
+	tracer := provider.Tracer("db.driver", trace.WithInstrumentationVersion("2.1"), trace.WithSchemaURL("https://example.org/scope"), trace.WithInstrumentationAttributes(attribute.String("driver", "sql")))
+	state, err := trace.ParseTraceState("db=read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: 0x81, TraceState: state})
+	ctx := trace.ContextWithRemoteSpanContext(t.Context(), remote)
+	_, span := tracer.Start(ctx, "query", trace.WithAttributes(attribute.String("code.function.name", "driver.Query"), attribute.String("mtel.body", "shadow")))
+	span.SetAttributes(attribute.String("error.type", "PlanError"), attribute.Float64("db.cost", 2), attribute.Int("dropped", 1))
+	span.AddLink(trace.Link{SpanContext: remote})
+	span.AddLink(trace.Link{SpanContext: remote, Attributes: []attribute.KeyValue{attribute.Int("index", 7), attribute.Int("dropped", 1)}})
+	span.AddEvent("dropped")
+	span.RecordError(errors.New("private"), trace.WithStackTrace(true))
+	span.AddEvent("query.result", trace.WithAttributes(attribute.Bool("db.hit", true), attribute.Int("http.response.status_code", 200), attribute.ByteSlice("db.token", []byte{1, 2}), attribute.Int("dropped", 1)))
+	span.End()
+	if err := provider.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 4 {
+		t.Fatal(len(records))
+	}
+	for _, name := range []string{"span.started", "exception", "query.result", "span.ended"} {
+		res := <-records
+		origin := values(res.Resource.Attributes)
+		if res.SchemaUrl != "https://example.org/resource" || origin["service.name"].GetStringValue() != "native" || origin["process.pid"].GetIntValue() != 7 || origin["cloud.region"].GetStringValue() != "east" {
+			t.Fatal(res)
+		}
+		scope := res.ScopeLogs[0]
+		if scope.Scope.Name != "db.driver" || scope.Scope.Version != "2.1" || scope.SchemaUrl != "https://example.org/scope" || values(scope.Scope.Attributes)["driver"].GetStringValue() != "sql" {
+			t.Fatal(scope)
+		}
+		entry := scope.LogRecords[0]
+		attrs := values(entry.Attributes)
+		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		if entry.EventName != name || entry.ObservedTimeUnixNano == 0 || entry.Flags != uint32(span.SpanContext().TraceFlags()) || entry.SeverityNumber != 0 {
+			t.Fatal(entry)
+		}
+		switch name {
+		case "exception":
+			if attrs["exception.message"].GetStringValue() != "filtered" || attrs["exception.stacktrace"].GetStringValue() == "" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["error.type"] != nil {
+				t.Fatal(entry)
+			}
+		case "query.result":
+			if !attrs["db.hit"].GetBoolValue() || attrs["http.response.status_code"].GetIntValue() != 200 || !bytes.Equal(attrs["db.token"].GetBytesValue(), []byte{1, 2}) || entry.DroppedAttributesCount != 1 {
+				t.Fatal(entry)
+			}
+		case "span.started", "span.ended":
+			original := values(body["attributes"].GetKvlistValue().GetValues())
+			if original["mtel.body"].GetStringValue() != "shadow" || attrs["code.function.name"].GetStringValue() != "driver.Query" || body["trace_state"].GetStringValue() != "db=read" {
+				t.Fatal(entry)
+			}
+			if name == "span.started" {
+				continue
+			}
+			if body["status"].GetStringValue() != "unset" || attrs["error.type"].GetStringValue() != "PlanError" || attrs["db.cost"].GetDoubleValue() != 2 || entry.DroppedAttributesCount != 1 || body["dropped_links_count"].GetIntValue() != 1 || body["dropped_events_count"].GetIntValue() != 1 {
+				t.Fatal(entry)
+			}
+			links := body["links"].GetArrayValue().GetValues()
+			if len(links) != 1 {
+				t.Fatal(entry)
+			}
+			link := values(links[0].GetKvlistValue().GetValues())
+			if link["trace_state"].GetStringValue() != "db=read" || link["trace_flags"].GetIntValue() != 0x81 || link["dropped_attributes_count"].GetIntValue() != 1 {
+				t.Fatal(entry)
+			}
+		}
+	}
+}
+
+func TestSourceMappingToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	sink, err := otlp.HTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emitter := mtel.New(map[string]string{
+		"service": "catalog", "env": "prod", "zone": "east-1a", "host": "node", "process_id": "0531",
+		"cluster": "app", "namespace": "shop", "pod": "catalog-0", "container": "api",
+	}, sink)
+	for i, location := range []string{"C:/work/catalog.go:75", "", ":42", "server.go:0", "server.go:-1", "server.go:line", "server.go:5:6"} {
+		origin := map[string]string{"location": location, "component": "user"}
+		if i == 1 {
+			origin["process_id"] = "0"
+		} else if i != 0 {
+			origin["process_id"] = "invalid"
+		}
+		if err := emitter.Capture(t.Context(), mtel.Record{Name: "product.read", Source: origin}); err != nil {
+			t.Fatal(err)
+		}
+		res := <-records
+		resource := values(res.Resource.Attributes)
+		entry := res.ScopeLogs[0].LogRecords[0]
+		attrs := values(entry.Attributes)
+		source := values(attrs["mtel.source"].GetKvlistValue().GetValues())
+		if source["location"].GetStringValue() != location || attrs["code.function.name"] != nil {
+			t.Fatal(entry)
+		}
+		if i != 0 {
+			if attrs["code.file.path"] != nil || attrs["code.line.number"] != nil || resource["process.pid"] != nil {
+				t.Fatal(res)
+			}
+			continue
+		}
+		if attrs["code.file.path"].GetStringValue() != "C:/work/catalog.go" || attrs["code.line.number"].GetIntValue() != 75 || source["env"].GetStringValue() != "prod" || source["process_id"].GetStringValue() != "0531" || resource["process.pid"].GetIntValue() != 531 {
+			t.Fatal(res)
+		}
+		for key, want := range map[string]string{
+			"service.name": "catalog", "deployment.environment.name": "production", "cloud.availability_zone": "east-1a", "host.name": "node",
+			"k8s.cluster.name": "app", "k8s.namespace.name": "shop", "k8s.pod.name": "catalog-0", "k8s.container.name": "api",
+		} {
+			if resource[key].GetStringValue() != want {
+				t.Fatal(key, res)
+			}
+		}
 	}
 }

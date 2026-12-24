@@ -157,7 +157,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
 		source := values(attrs["mtel.source"].GetKvlistValue().GetValues())
 		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
-		if len(attrs) != 5 || log.TimeUnixNano == 0 || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
+		if len(attrs) != 6 || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
 		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["local"] != nil || inherited["private"] != nil {

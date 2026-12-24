@@ -40,8 +40,20 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	if _, ok := mtel.Get(ctx, "span_id"); !ok {
 		ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
 	}
+	scope := s.InstrumentationScope()
+	resource := s.Resource()
+	ctx = context.WithValue(ctx, bridge.SpanKey{}, bridge.Span{
+		Scope: scope.Name, Version: scope.Version, ScopeSchema: scope.SchemaURL,
+		ScopeAttributes: attributes(scope.Attributes.ToSlice()),
+		Resource:        attributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
+	})
 	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, ctx)
-	p.emit(ctx, mtel.Record{Time: s.StartTime(), Name: "span.started", Body: spanFields(s), Source: source(s, s.Attributes())})
+	attrs := s.Attributes()
+	body := spanFields(s)
+	if len(attrs) > 0 {
+		body["attributes"] = attributes(attrs)
+	}
+	p.emit(ctx, mtel.Record{Time: s.StartTime(), Name: "span.started", Body: body, Source: source(s, attrs)})
 }
 
 func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
@@ -51,8 +63,11 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		return
 	}
 	ctx := stored.(context.Context)
+	native := ctx.Value(bridge.SpanKey{}).(bridge.Span)
+	native.Event = true
 	for _, event := range s.Events() {
-		p.emit(ctx, mtel.Record{Time: event.Time, Name: event.Name, Body: attributes(event.Attributes), Source: source(s, event.Attributes)})
+		native.DroppedAttributes = event.DroppedAttributeCount
+		p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: event.Time, Name: event.Name, Body: attributes(event.Attributes), Source: source(s, event.Attributes)})
 	}
 	body := spanFields(s)
 	status := s.Status()
@@ -62,31 +77,71 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 	attrs := s.Attributes()
 	body["attributes"] = attributes(attrs)
+	if n := s.DroppedAttributes(); n > 0 {
+		body["dropped_attributes_count"] = n
+	}
+	if n := s.DroppedEvents(); n > 0 {
+		body["dropped_events_count"] = n
+	}
+	if n := s.DroppedLinks(); n > 0 {
+		body["dropped_links_count"] = n
+	}
 	var links []mtel.Fields
 	for _, link := range s.Links() {
 		sc := link.SpanContext
-		links = append(links, mtel.Fields{"trace_id": sc.TraceID().String(), "span_id": sc.SpanID().String(), "attributes": attributes(link.Attributes)})
+		data := mtel.Fields{"trace_id": sc.TraceID().String(), "span_id": sc.SpanID().String(), "attributes": attributes(link.Attributes)}
+		traceDetails(data, sc)
+		if link.DroppedAttributeCount > 0 {
+			data["dropped_attributes_count"] = link.DroppedAttributeCount
+		}
+		links = append(links, data)
 	}
 	if len(links) > 0 {
 		body["links"] = links
 	}
-	p.emit(ctx, mtel.Record{Time: s.EndTime(), Name: "span.ended", Body: body, Source: source(s, attrs)})
+	native.Event = false
+	native.DroppedAttributes = s.DroppedAttributes()
+	p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: s.EndTime(), Name: "span.ended", Body: body, Source: source(s, attrs)})
 }
 
 func spanFields(s sdktrace.ReadOnlySpan) mtel.Fields {
 	body := mtel.Fields{"span_name": s.Name(), "kind": s.SpanKind().String()}
+	traceDetails(body, s.SpanContext())
 	if parent := s.Parent(); parent.IsValid() {
 		body["parent_span_id"] = parent.SpanID().String()
 	}
 	return body
 }
 
-func attributes(attrs []attribute.KeyValue) mtel.Fields {
-	body := make(mtel.Fields, len(attrs))
+func traceDetails(body mtel.Fields, sc trace.SpanContext) {
+	body["trace_flags"] = int(sc.TraceFlags())
+	if state := sc.TraceState().String(); state != "" {
+		body["trace_state"] = state
+	}
+}
+
+func attributes(attrs []attribute.KeyValue) map[string]any {
+	body := make(map[string]any, len(attrs))
 	for _, a := range attrs {
-		body[string(a.Key)] = a.Value.AsInterface()
+		body[string(a.Key)] = attributeValue(a.Value)
 	}
 	return body
+}
+
+func attributeValue(v attribute.Value) any {
+	switch v.Type() {
+	case attribute.MAP:
+		return attributes(v.AsMap())
+	case attribute.SLICE:
+		list := v.AsSlice()
+		out := make([]any, len(list))
+		for i, x := range list {
+			out[i] = attributeValue(x)
+		}
+		return out
+	default:
+		return v.AsInterface()
+	}
 }
 
 func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) map[string]string {

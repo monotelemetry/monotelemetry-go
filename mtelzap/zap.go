@@ -41,16 +41,31 @@ func (c core) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedE
 
 func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 	enc := zapcore.NewMapObjectEncoder()
-	for _, f := range c.bound {
-		f.AddTo(enc)
+	var native logbridge.Fields
+	native.Severity = severity[e.Level]
+	var path []string
+	for _, fields := range [][]zapcore.Field{c.bound, fields} {
+		for _, f := range fields {
+			f.AddTo(enc)
+			var err error
+			if f.Type == zapcore.ErrorType {
+				err, _ = f.Interface.(error)
+			}
+			native.Field(path, f.Key, err)
+			if f.Type == zapcore.NamespaceType {
+				path = append(path, f.Key)
+			}
+		}
 	}
-	for _, f := range fields {
-		f.AddTo(enc)
-	}
-	if e.LoggerName != "" {
+	if _, exists := enc.Fields["logger"]; !exists && e.LoggerName != "" {
+		native.Named = true
 		enc.Fields["logger"] = e.LoggerName
 	}
-	return logbridge.Emit(c.ctx, c.emitter, e.Time, e.Caller.PC, severity[e.Level], e.Level.String(), e.Message, enc.Fields)
+	if _, exists := enc.Fields["stacktrace"]; !exists && e.Stack != "" {
+		native.Stack = true
+		enc.Fields["stacktrace"] = e.Stack
+	}
+	return native.Emit(c.ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
 }
 
 func (core) Sync() error { return nil }
