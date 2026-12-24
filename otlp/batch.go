@@ -19,8 +19,8 @@ type Batch struct {
 	err    error
 }
 
-func BatchHTTP(endpoint string) (*Batch, error) {
-	send, err := httpSender(endpoint)
+func BatchHTTP(endpoint string, options ...HTTPOption) (*Batch, error) {
+	send, err := httpSender(endpoint, options...)
 	if err != nil {
 		return nil, err
 	}

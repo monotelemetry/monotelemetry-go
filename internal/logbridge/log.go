@@ -12,10 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-type Fields struct {
-	bridge.Log
-	errorType string
-}
+type Fields bridge.Log
 
 func (f *Fields) Field(path []string, key string, err error) bool {
 	if len(path) == 0 && (key == slog.LevelKey || key == slog.MessageKey) {
@@ -24,13 +21,13 @@ func (f *Fields) Field(path []string, key string, err error) bool {
 	if err != nil {
 		v := reflect.ValueOf(err)
 		if v.Kind() != reflect.Pointer || !v.IsNil() {
-			f.errorType = v.Type().String()
+			f.ErrorType = v.Type().String()
 			f.ErrorPath = append(slices.Clip(path), key)
 			return true
 		}
 	}
 	if len(f.ErrorPath) > len(path) && f.ErrorPath[len(path)] == key && slices.Equal(f.ErrorPath[:len(path)], path) {
-		f.errorType = ""
+		f.ErrorType = ""
 		f.ErrorPath = nil
 	}
 	return false
@@ -43,16 +40,16 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	}
 	body[slog.LevelKey] = level
 	body[slog.MessageKey] = message
-	if f.errorType != "" {
+	if f.ErrorType != "" {
 		for _, key := range []string{"error_type", "exception_type"} {
 			if _, exists := body[key]; !exists {
-				body[key] = f.errorType
+				body[key] = f.ErrorType
 				f.TypeKey = key
 				break
 			}
 		}
 	}
-	ctx = context.WithValue(ctx, bridge.LogKey{}, f.Log)
+	ctx = context.WithValue(ctx, bridge.LogKey{}, bridge.Log(f))
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		if _, ok := mtel.Get(ctx, "trace_id"); !ok {
 			ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
@@ -62,5 +59,5 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 		}
 	}
 	ctx, source := bridge.Caller(ctx, pc)
-	return emitter.Capture(ctx, mtel.Record{Time: at, Name: name, Body: body, Source: source})
+	return emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
 }

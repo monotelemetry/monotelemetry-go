@@ -2,10 +2,12 @@ package mtel
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"io"
 	"maps"
 	"os"
+	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -35,6 +37,10 @@ var current atomic.Pointer[Emitter]
 
 func Init(service string) {
 	SetDefault(New(map[string]string{"service": service}, JSON(os.Stdout)))
+}
+
+func Default() *Emitter {
+	return current.Load()
 }
 
 func SetDefault(e *Emitter) {
@@ -77,7 +83,7 @@ func Get(ctx context.Context, key string) (string, bool) {
 }
 
 func Event(ctx context.Context, name string, body Fields) error {
-	return current.Load().emit(ctx, name, body)
+	return Default().emit(ctx, name, body)
 }
 
 func (e *Emitter) Event(ctx context.Context, name string, body Fields) error {
@@ -91,6 +97,22 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
 	var pcs [1]uintptr
 	runtime.Callers(3, pcs[:])
 	ctx, source := bridge.Caller(ctx, pcs[0])
+	var copied bool
+	for key, item := range body {
+		switch v := item.(type) {
+		case json.Marshaler, encoding.TextMarshaler:
+			continue
+		case error:
+			if value := reflect.ValueOf(v); value.Kind() == reflect.Pointer && value.IsNil() {
+				continue
+			}
+			if !copied {
+				body = maps.Clone(body)
+				copied = true
+			}
+			body[key] = v.Error()
+		}
+	}
 	return e.Capture(ctx, Record{Name: name, Body: body, Source: source})
 }
 

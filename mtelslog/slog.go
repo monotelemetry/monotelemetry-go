@@ -2,7 +2,9 @@ package mtelslog
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"math"
 	"slices"
 
 	"github.com/monotelemetry/monotelemetry-go"
@@ -76,5 +78,19 @@ func put(body mtel.Fields, path []string, a slog.Attr, fields *logbridge.Fields)
 		body[a.Key] = err.Error()
 		return
 	}
-	body[a.Key] = v.Any()
+	value := v.Any()
+	switch v.Kind() {
+	case slog.KindFloat64:
+		if n := v.Float64(); math.IsNaN(n) || math.IsInf(n, 0) {
+			value = "!ERROR:json: unsupported value: " + v.String()
+		}
+	case slog.KindAny:
+		data, err := json.Marshal(value)
+		if err != nil {
+			value = "!ERROR:" + err.Error()
+		} else {
+			value = json.RawMessage(data)
+		}
+	}
+	body[a.Key] = value
 }

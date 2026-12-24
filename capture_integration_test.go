@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -469,6 +471,103 @@ func TestSourceMappingToCollector(t *testing.T) {
 			if resource[key].GetStringValue() != want {
 				t.Fatal(key, res)
 			}
+		}
+	}
+}
+
+func TestSharedZapContextsToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	sink, err := otlp.HTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtel.SetDefault(mtel.New(nil, sink))
+	defer mtel.SetDefault(nil)
+	logger := zap.New(mtelzap.New(t.Context(), mtel.Default()))
+	request := func(id string, n byte) context.Context {
+		sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{n}, SpanID: trace.SpanID{n}, TraceFlags: 1})
+		ctx := trace.ContextWithSpanContext(t.Context(), sc)
+		return mtel.With(ctx, "post_id", id)
+	}
+	bound := logger.With(mtelzap.Context(request("P42", 1)))
+	ctx, cancel := context.WithCancel(request("P43", 2))
+	cancel()
+	bound.Info("overridden", mtelzap.Context(ctx))
+	bound.Info("bound")
+	logger.Info("unbound", zap.Skip())
+	slog.New(mtelslog.New(mtel.Default())).WarnContext(ctx, "canceled", "latency", math.NaN(), "nested", slog.GroupValue(slog.Any("channel", make(chan int))))
+	if len(records) != 4 {
+		t.Fatal(len(records))
+	}
+	for i, id := range []string{"P43", "P42", "", "P43"} {
+		row := (<-records).ScopeLogs[0].LogRecords[0]
+		attrs := values(row.Attributes)
+		fields := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		if fields["post_id"].GetStringValue() != id || body[""] != nil {
+			t.Fatal(row)
+		}
+		if id == "" {
+			if len(row.TraceId)+len(row.SpanId)+len(fields) != 0 {
+				t.Fatal(row)
+			}
+			continue
+		}
+		n := []byte{2, 1, 0, 2}[i]
+		traceID, spanID := trace.TraceID{n}, trace.SpanID{n}
+		if !bytes.Equal(row.TraceId, traceID[:]) || !bytes.Equal(row.SpanId, spanID[:]) || row.Flags != 1 {
+			t.Fatal(row)
+		}
+		if i == 3 {
+			nested := values(body["nested"].GetKvlistValue().GetValues())
+			for _, field := range []string{body["latency"].GetStringValue(), nested["channel"].GetStringValue()} {
+				if !strings.HasPrefix(field, "!ERROR:") {
+					t.Fatal(row)
+				}
+			}
+		}
+	}
+}
+
+func TestErrorFieldCollisionsToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	sink, err := otlp.HTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emitter := mtel.New(nil, func(ctx context.Context, r mtel.Record) error {
+		if r.Body["msg"] == "remove" {
+			delete(r.Body, "cause")
+		}
+		return sink(ctx, r)
+	})
+	logger := slog.New(mtelslog.New(emitter))
+	for _, msg := range []string{"keep", "remove"} {
+		logger.ErrorContext(t.Context(), msg, "cause", io.EOF, "error_type", "business", "exception_type", "custom")
+	}
+	input := mtel.Fields{"cause": io.EOF, "error_type": "business", "exception_type": "custom"}
+	if err := emitter.Event(t.Context(), "document.read", input); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 3 || input["cause"] != io.EOF {
+		t.Fatal(len(records), input)
+	}
+	for i := range 3 {
+		row := (<-records).ScopeLogs[0].LogRecords[0]
+		attrs := values(row.Attributes)
+		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		if body["error_type"].GetStringValue() != "business" || body["exception_type"].GetStringValue() != "custom" {
+			t.Fatal(row)
+		}
+		if i == 0 {
+			if attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.message"].GetStringValue() != "EOF" {
+				t.Fatal(row)
+			}
+		} else if attrs["exception.type"] != nil || attrs["exception.message"] != nil {
+			t.Fatal(row)
+		}
+		if i == 2 && (body["cause"].GetStringValue() != "EOF" || row.SeverityNumber != 0) {
+			t.Fatal(row)
 		}
 	}
 }

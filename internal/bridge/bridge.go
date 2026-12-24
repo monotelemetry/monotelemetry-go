@@ -18,6 +18,7 @@ type Log struct {
 	Severity  int
 	Named     bool
 	ErrorPath []string
+	ErrorType string
 	TypeKey   string
 	Stack     bool
 }

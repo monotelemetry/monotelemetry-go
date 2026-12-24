@@ -60,8 +60,8 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	const clients = 12
 	const note = "中文, = 50%"
 	received := make(chan *collector.ExportLogsServiceRequest, clients*2)
-	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/logs" || r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-protobuf" || r.Header.Get("Baggage") != "" {
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/v1/logs" || r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-protobuf" || r.Header.Get("Baggage") != "" {
 			t.Errorf("wrong request: %s %s %v", r.Method, r.URL, r.Header)
 		}
 		payload, err := io.ReadAll(r.Body)
@@ -78,10 +78,12 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		w.Header().Set("Content-Type", "application/x-protobuf")
 	}))
 	defer receiver.Close()
-	sink, err := otlp.HTTP(receiver.URL)
+	headers := http.Header{"X-Tenant": {"app"}}
+	sink, err := otlp.HTTP(receiver.URL, otlp.WithTransport(receiver.Client().Transport), otlp.WithHeaders(headers))
 	if err != nil {
 		t.Fatal(err)
 	}
+	headers.Set("X-Tenant", "changed")
 	service := mtel.New(map[string]string{"service": "monitor", "env": "test", "priority": "node"}, sink)
 	p := mtel.Baggage("request_id", "note", "priority")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -324,6 +326,9 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	var mu sync.Mutex
 	var sizes []int
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/prefix/v1/logs" || r.URL.Query().Get("env") != "test" {
+			t.Error(r.URL, r.Header)
+		}
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -356,7 +361,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	defer receiver.Close()
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
-	batch, err := otlp.BatchHTTP(receiver.URL)
+	batch, err := otlp.BatchHTTP(receiver.URL+"/prefix?env=test", otlp.WithHeaders(http.Header{"X-Tenant": {"app"}}))
 	if err != nil {
 		t.Fatal(err)
 	}

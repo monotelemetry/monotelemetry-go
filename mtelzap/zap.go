@@ -25,6 +25,12 @@ type core struct {
 	bound   []zapcore.Field
 }
 
+type requestContext struct{ context.Context }
+
+func Context(ctx context.Context) zapcore.Field {
+	return zapcore.Field{Type: zapcore.SkipType, Interface: requestContext{ctx}}
+}
+
 func New(ctx context.Context, e *mtel.Emitter) zapcore.Core {
 	return core{ctx: ctx, emitter: e}
 }
@@ -40,12 +46,19 @@ func (c core) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedE
 }
 
 func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
+	ctx := c.ctx
 	enc := zapcore.NewMapObjectEncoder()
 	var native logbridge.Fields
 	native.Severity = severity[e.Level]
 	var path []string
 	for _, fields := range [][]zapcore.Field{c.bound, fields} {
 		for _, f := range fields {
+			if f.Type == zapcore.SkipType {
+				if request, ok := f.Interface.(requestContext); ok {
+					ctx = request.Context
+				}
+				continue
+			}
 			f.AddTo(enc)
 			var err error
 			if f.Type == zapcore.ErrorType {
@@ -65,7 +78,7 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 		native.Stack = true
 		enc.Fields["stacktrace"] = e.Stack
 	}
-	return native.Emit(c.ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
+	return native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
 }
 
 func (core) Sync() error { return nil }

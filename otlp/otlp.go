@@ -28,23 +28,45 @@ import (
 
 type sender func(context.Context, *collector.ExportLogsServiceRequest, *collector.ExportLogsServiceResponse) error
 
-func HTTP(endpoint string) (mtel.Sink, error) {
-	send, err := httpSender(endpoint)
+type httpConfig struct {
+	headers   http.Header
+	transport http.RoundTripper
+}
+
+type HTTPOption func(*httpConfig)
+
+func WithHeaders(headers http.Header) HTTPOption {
+	return func(cfg *httpConfig) { cfg.headers = headers.Clone() }
+}
+
+func WithTransport(transport http.RoundTripper) HTTPOption {
+	return func(cfg *httpConfig) { cfg.transport = transport }
+}
+
+func HTTP(endpoint string, options ...HTTPOption) (mtel.Sink, error) {
+	send, err := httpSender(endpoint, options...)
 	if err != nil {
 		return nil, err
 	}
 	return send.emit, nil
 }
 
-func httpSender(endpoint string) (sender, error) {
+func httpSender(endpoint string, options ...HTTPOption) (sender, error) {
 	target, err := url.Parse(endpoint)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
 		return nil, errors.New("otlp: expected an HTTP or HTTPS endpoint")
 	}
-	if !strings.HasSuffix(target.Path, "/v1/logs") {
+	if !strings.HasSuffix(strings.TrimRight(target.Path, "/"), "/v1/logs") {
 		target = target.JoinPath("v1/logs")
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var cfg httpConfig
+	for _, option := range options {
+		option(&cfg)
+	}
+	client := &http.Client{
+		Transport:     cfg.transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return func(ctx context.Context, request *collector.ExportLogsServiceRequest, ack *collector.ExportLogsServiceResponse) error {
 		data, err := proto.Marshal(request)
 		if err != nil {
@@ -53,6 +75,9 @@ func httpSender(endpoint string) (sender, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(data))
 		if err != nil {
 			return err
+		}
+		if cfg.headers != nil {
+			req.Header = cfg.headers.Clone()
 		}
 		req.Header.Set("Content-Type", "application/x-protobuf")
 		res, err := client.Do(req)
@@ -201,12 +226,14 @@ func encode(ctx context.Context, r mtel.Record) (*logs.ResourceLogs, error) {
 			}
 			if msg, ok := message.(string); ok {
 				attrs["exception.message"] = msg
-			}
-			if kind, ok := body[native.TypeKey].(string); native.TypeKey != "" && ok {
-				attrs["exception.type"] = kind
-			}
-			if stack, ok := body["stacktrace"].(string); native.Stack && ok {
-				attrs["exception.stacktrace"] = stack
+				if native.TypeKey == "" {
+					attrs["exception.type"] = native.ErrorType
+				} else if kind, ok := body[native.TypeKey].(string); ok {
+					attrs["exception.type"] = kind
+				}
+				if stack, ok := body["stacktrace"].(string); native.Stack && ok {
+					attrs["exception.stacktrace"] = stack
+				}
 			}
 		}
 	}
