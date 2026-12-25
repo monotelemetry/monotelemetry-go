@@ -39,6 +39,7 @@ func (e *writeError) Unwrap() error {
 }
 
 type Sink struct {
+	validate func([]byte) error
 	queue    chan []byte
 	flush    chan barrier
 	done     chan struct{}
@@ -96,6 +97,11 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) error {
 	}
 	if len(row)+1 > maxBatchBytes {
 		return fmt.Errorf("mtel: encoded database row exceeds %d bytes", maxBatchBytes-1)
+	}
+	if s.validate != nil {
+		if err := s.validate(row); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

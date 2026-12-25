@@ -37,8 +37,18 @@ func TestPostgres(t *testing.T) {
 	if err := emitter.Event(ctx, "comment.posted", mtel.Fields{"data": []any{true, nil, 42, "中文"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := emitter.Event(ctx, "index.raw", mtel.Fields{"files": []string{"a\x00b"}}); err == nil {
+		t.Fatal("expected an error for a NUL in a JSON string")
+	}
+	if err := emitter.Event(ctx, "index.finished", mtel.Fields{"text": "\\u0000"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := sink.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	var value string
+	if err := db.QueryRow("SELECT body->>'text' FROM events WHERE name='index.finished'").Scan(&value); err != nil || value != "\\u0000" {
+		t.Fatalf("literal escape: %q: %v", value, err)
 	}
 	var count int
 	if err := db.QueryRow(`SELECT count(*) FROM events

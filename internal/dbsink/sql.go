@@ -21,8 +21,8 @@ func ValidTable(table string, parts int) bool {
 	return true
 }
 
-func Insert(backend string, conn *sql.DB, query string, args ...any) *Sink {
-	return New(backend, func(ctx context.Context, rows Batch) error {
+func Insert(backend string, conn *sql.DB, query string, validate func([]byte) error, args ...any) *Sink {
+	s := New(backend, func(ctx context.Context, rows Batch) error {
 		data := "[" + string(bytes.Join(rows, []byte(","))) + "]"
 		result, err := conn.ExecContext(ctx, query, append(args, data)...)
 		if err != nil {
@@ -37,4 +37,6 @@ func Insert(backend string, conn *sql.DB, query string, args ...any) *Sink {
 		}
 		return nil
 	})
+	s.validate = validate
+	return s
 }

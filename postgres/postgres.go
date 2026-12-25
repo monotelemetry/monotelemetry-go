@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"strings"
@@ -26,5 +27,13 @@ func New(db *sql.DB, table string) (*Sink, error) {
 	query := `INSERT INTO ` + target + ` (time, name, body, source, context)
 SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
   time timestamptz, name text, body jsonb, source jsonb, context jsonb)`
-	return dbsink.Insert("postgres", db, query), nil
+	return dbsink.Insert("postgres", db, query, validate), nil
+}
+
+func validate(row []byte) error {
+	nul := []byte("\\u0000")
+	if bytes.Contains(row, nul) && bytes.Contains(bytes.ReplaceAll(row, []byte("\\\\"), nil), nul) {
+		return errors.New("postgres: JSON strings cannot contain NUL")
+	}
+	return nil
 }
