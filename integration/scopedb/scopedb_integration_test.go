@@ -128,13 +128,13 @@ func TestAppend(t *testing.T) {
 		batches <- rows
 		fmt.Fprintf(w, `{"num_rows_inserted":%d}`, len(rows))
 	})
-	emitter := mtel.New(map[string]string{"service": "comments"}, sink.Emit)
+	emitter := mtel.New(mtel.Fields{"service": "comments"}, sink.Emit)
 	ctx, cancel := context.WithCancel(mtel.With(t.Context(), "post_id", "P1"))
 	defer cancel()
 	stamp := time.Date(2026, 12, 1, 15, 0, 0, 123456789, time.FixedZone("local", 8*3600))
 	nested := []any{true, nil, -2, uint64(math.MaxUint64)}
 	row := mtel.Record{
-		Time: stamp, Name: "comment.posted", Source: map[string]string{"version": "v1"},
+		Time: stamp, Name: "comment.posted", Source: mtel.Fields{"version": "v1"},
 		Context: map[string]string{"user_id": "U1"},
 		Body:    mtel.Fields{"nested": map[string]any{"items": nested}, "count": int64(math.MaxInt64), "note": "a\nb"},
 	}
@@ -164,7 +164,7 @@ func TestAppend(t *testing.T) {
 	}
 	rows := <-batches
 	want := mtel.Record{
-		Time: stamp.UTC(), Name: "comment.posted", Source: map[string]string{"service": "comments", "version": "v1"},
+		Time: stamp.UTC(), Name: "comment.posted", Source: mtel.Fields{"service": "comments", "version": "v1"},
 		Context: map[string]string{"user_id": "U1", "post_id": "P1"},
 		Body: mtel.Fields{
 			"nested": map[string]any{"items": []any{true, nil, json.Number("-2"), "18446744073709551615"}},

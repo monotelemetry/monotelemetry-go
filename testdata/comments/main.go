@@ -22,8 +22,8 @@ func main() {
 		}
 	}
 
-	comments := mtel.New(map[string]string{"service": "comments"}, sink)
-	notifications := mtel.New(map[string]string{"service": "notifications"}, sink)
+	comments := mtel.New(mtel.Fields{"service": "comments"}, sink)
+	notifications := mtel.New(mtel.Fields{"service": "notifications"}, sink)
 	p := mtel.Baggage("user_id", "post_id", "comment_id")
 	send := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := notifications.Event(r.Context(), "notification.sent", mtel.Fields{"recipient_id": "U2"}); err != nil {

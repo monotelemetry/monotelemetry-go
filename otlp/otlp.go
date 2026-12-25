@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -79,124 +80,200 @@ func severity(level string) log.Severity {
 	return log.Severity(9 + max(-8, min(15, parsed)))
 }
 
+func jsonFields(fields mtel.Fields) (map[string]any, error) {
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	var result map[string]any
+	err = d.Decode(&result)
+	return result, err
+}
+
+func resourceFields(local map[string]any, detected map[string]any) map[string]any {
+	res := make(map[string]any, len(detected))
+	maps.Copy(res, detected)
+	for key, canonical := range aliases {
+		for _, candidate := range []string{canonical, key} {
+			var v any
+			if key == "process_id" {
+				var text string
+				switch x := local[candidate].(type) {
+				case json.Number:
+					text = x.String()
+				case string:
+					text = x
+				}
+				pid, err := strconv.ParseUint(text, 10, 63)
+				if err != nil || pid == 0 {
+					continue
+				}
+				v = int64(pid)
+			} else {
+				text, ok := local[candidate].(string)
+				if !ok || strings.TrimSpace(text) == "" {
+					continue
+				}
+				if candidate == "env" && text == "prod" {
+					text = "production"
+				}
+				v = text
+			}
+			current, _ := res[canonical].(string)
+			if res[canonical] == nil || (key == "service" && strings.HasPrefix(current, "unknown_service:")) {
+				res[canonical] = v
+			}
+			if res[canonical] == v {
+				delete(local, candidate)
+			}
+		}
+	}
+	return res
+}
+
+func takeError(fields map[string]any, path []string) (string, bool) {
+	key := path[0]
+	if len(path) == 1 {
+		message, ok := fields[key].(string)
+		if ok {
+			delete(fields, key)
+		}
+		return message, ok
+	}
+	nested, _ := fields[key].(map[string]any)
+	message, ok := takeError(nested, path[1:])
+	if ok && len(nested) == 0 {
+		delete(fields, key)
+	}
+	return message, ok
+}
+
 func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 	var record log.Record
 	record.SetTimestamp(r.Time)
 	record.SetObservedTimestamp(time.Now())
 	record.SetEventName(r.Name)
 	span, isSpan := ctx.Value(bridge.SpanKey{}).(bridge.Span)
-	body := map[string]any(r.Body)
-	if !isSpan && len(body) > 0 {
-		data, err := json.Marshal(r.Body)
+	local, err := jsonFields(r.Source)
+	if err != nil {
+		return err
+	}
+	source := resourceFields(local, span.Resource)
+	var body map[string]any
+	if isSpan {
+		body = maps.Clone(map[string]any(r.Body))
+	} else {
+		body, err = jsonFields(r.Body)
 		if err != nil {
 			return err
 		}
-		d := json.NewDecoder(bytes.NewReader(data))
-		d.UseNumber()
-		body = nil
-		if err := d.Decode(&body); err != nil {
-			return err
+	}
+	fields := maps.Clone(r.Context)
+	sc := trace.SpanContextFromContext(ctx)
+	if sc.IsValid() {
+		if fields["trace_id"] == sc.TraceID().String() {
+			delete(fields, "trace_id")
 		}
+		if fields["span_id"] == sc.SpanID().String() {
+			delete(fields, "span_id")
+		}
+	} else {
+		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContext{})
 	}
 	attrs := map[string]any{
 		"mtel.body":    body,
-		"mtel.source":  r.Source,
-		"mtel.context": r.Context,
-	}
-	if file, line := codeLocation(r.Source["location"]); line > 0 {
-		attrs["code.file.path"] = file
-		attrs["code.line.number"] = line
-		if fn, ok := ctx.Value(bridge.FunctionKey{}).(string); ok {
-			attrs["code.function.name"] = fn
-		}
-	}
-	source := make(map[string]any)
-	for key, canonical := range aliases {
-		text := r.Source[canonical]
-		if text == "" {
-			text = r.Source[key]
-			if key == "env" && text == "prod" {
-				text = "production"
-			}
-		}
-		if text == "" {
-			continue
-		}
-		if key == "process_id" {
-			if pid, err := strconv.ParseUint(text, 10, 63); err == nil && pid > 0 {
-				source[canonical] = int64(pid)
-			}
-			continue
-		}
-		source[canonical] = text
+		"mtel.source":  local,
+		"mtel.context": fields,
 	}
 	scope := "monotelemetry"
-	native, captured := ctx.Value(bridge.LogKey{}).(bridge.Log)
-	if captured || r.Name == "log" {
-		level, hasLevel := body[slog.LevelKey].(string)
-		msg, hasMsg := body[slog.MessageKey].(string)
-		n := severity(level)
-		if captured || (hasLevel && hasMsg && n != log.SeverityUndefined) {
-			if hasLevel {
-				record.SetSeverity(n)
-				record.SetSeverityText(level)
-			}
-			if hasMsg {
-				record.SetBody(attribute.StringValue(msg))
-			}
+	if native, captured := ctx.Value(bridge.LogKey{}).(bridge.Log); captured {
+		if level, ok := body[slog.LevelKey].(string); ok {
+			record.SetSeverity(severity(level))
+			record.SetSeverityText(level)
+			delete(body, slog.LevelKey)
 		}
-		if name, ok := body["logger"].(string); native.Named && ok {
+		if msg, ok := body[slog.MessageKey].(string); ok {
+			record.SetBody(attribute.StringValue(msg))
+			delete(body, slog.MessageKey)
+		}
+		if body["event.name"] == r.Name {
+			delete(body, "event.name")
+		}
+		if name, ok := body["logger"].(string); native.Named && ok && name != "" {
 			scope = name
+			delete(body, "logger")
 		}
 		if len(native.ErrorPath) > 0 {
-			var message any = body
-			for _, key := range native.ErrorPath {
-				fields, _ := message.(map[string]any)
-				message = fields[key]
-			}
-			if msg, ok := message.(string); ok {
+			if msg, ok := takeError(body, native.ErrorPath); ok {
 				attrs["exception.message"] = msg
 				if native.TypeKey == "" {
 					attrs["exception.type"] = native.ErrorType
 				} else if kind, ok := body[native.TypeKey].(string); ok {
 					attrs["exception.type"] = kind
+					delete(body, native.TypeKey)
 				}
 				if stack, ok := body["stacktrace"].(string); native.Stack && ok {
 					attrs["exception.stacktrace"] = stack
+					delete(body, "stacktrace")
 				}
 			}
 		}
 	}
 	if isSpan {
 		scope = span.Scope
-		for k, v := range span.Resource {
-			if k == "service.name" && source[k] != nil {
-				if name, ok := v.(string); ok && strings.HasPrefix(name, "unknown_service:") {
-					continue
-				}
-			}
-			source[k] = v
-		}
-		original := body
-		if !span.Event {
-			original, _ = body["attributes"].(map[string]any)
-		}
-		for k, v := range original {
-			if _, exists := attrs[k]; !exists {
-				attrs[k] = v
-			}
+		if scope != "" && local["component"] == scope {
+			delete(local, "component")
 		}
 		if span.DroppedAttributes > 0 {
 			attrs["mtel.dropped_attributes_count"] = span.DroppedAttributes
+		}
+		original := body
+		if !span.Event {
+			if sc.IsValid() && body["trace_flags"] == int(sc.TraceFlags()) {
+				delete(body, "trace_flags")
+			}
+			if body["dropped_attributes_count"] == span.DroppedAttributes {
+				delete(body, "dropped_attributes_count")
+			}
+			original, _ = body["attributes"].(map[string]any)
+			original = maps.Clone(original)
+			if original != nil {
+				body["attributes"] = original
+			}
+		}
+		for k, v := range original {
+			if _, exists := attrs[k]; !exists && k != "" {
+				attrs[k] = v
+				delete(original, k)
+			}
+		}
+		if !span.Event && original != nil && len(original) == 0 {
+			delete(body, "attributes")
+		}
+	}
+	location, _ := local["location"].(string)
+	if file, line := codeLocation(location); line > 0 {
+		if _, ok := attrs["code.file.path"]; !ok {
+			attrs["code.file.path"] = file
+		}
+		if _, ok := attrs["code.line.number"]; !ok {
+			attrs["code.line.number"] = line
+		}
+		if attrs["code.file.path"] == file && attrs["code.line.number"] == line {
+			delete(local, "location")
+		}
+		if fn, ok := ctx.Value(bridge.FunctionKey{}).(string); ok {
+			attrs["code.function.name"] = fn
 		}
 	}
 	record.AddAttributes(attributes(attrs)...)
 	res := resource.NewWithAttributes(span.ResourceSchema, attributes(source)...)
 	logger := s.logger(res, scope, span)
-	if !trace.SpanContextFromContext(ctx).IsValid() {
-		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContext{})
-	}
-	var err error
 	logger.Emit(context.WithValue(ctx, resultKey{}, &err), record)
 	return err
 }

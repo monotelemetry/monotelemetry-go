@@ -29,7 +29,7 @@ func TestSnowflakeBatch(t *testing.T) {
 	events := []mtel.Record{{
 		Time:    time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC),
 		Name:    "comment.'posted?",
-		Source:  map[string]string{"service": "comments", "version": "v2"},
+		Source:  mtel.Fields{"service": "comments", "version": "v2"},
 		Context: map[string]string{"user_id": "U7"},
 		Body: mtel.Fields{
 			"mentions": 3,
@@ -37,7 +37,7 @@ func TestSnowflakeBatch(t *testing.T) {
 		},
 	}, {
 		Time: time.Unix(0, 0).UTC(), Name: "comment.sent",
-		Source: map[string]string{}, Context: map[string]string{}, Body: mtel.Fields{},
+		Source: mtel.Fields{}, Context: map[string]string{}, Body: mtel.Fields{},
 	}}
 	want, err := json.Marshal(events)
 	if err != nil {

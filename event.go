@@ -21,7 +21,7 @@ type Fields map[string]any
 type Record struct {
 	Time    time.Time         `json:"time"`
 	Name    string            `json:"name"`
-	Source  map[string]string `json:"source"`
+	Source  Fields            `json:"source"`
 	Context map[string]string `json:"context"`
 	Body    Fields            `json:"body"`
 }
@@ -29,14 +29,14 @@ type Record struct {
 type Sink func(context.Context, Record) error
 
 type Emitter struct {
-	source map[string]string
+	source Fields
 	sink   Sink
 }
 
 var current atomic.Pointer[Emitter]
 
 func Init(service string) {
-	SetDefault(New(map[string]string{"service": service}, JSON(os.Stdout)))
+	SetDefault(New(Fields{"service": service}, JSON(os.Stdout)))
 }
 
 func Default() *Emitter {
@@ -47,7 +47,7 @@ func SetDefault(e *Emitter) {
 	current.Store(e)
 }
 
-func New(source map[string]string, sink Sink) *Emitter {
+func New(source Fields, sink Sink) *Emitter {
 	return &Emitter{source: maps.Clone(source), sink: sink}
 }
 
@@ -59,6 +59,19 @@ func JSON(w io.Writer) Sink {
 		defer mu.Unlock()
 		return enc.Encode(r)
 	}
+}
+
+type emitterKey struct{}
+
+func WithEmitter(ctx context.Context, e *Emitter) context.Context {
+	return context.WithValue(ctx, emitterKey{}, e)
+}
+
+func EmitterFromContext(ctx context.Context) *Emitter {
+	if e, _ := ctx.Value(emitterKey{}).(*Emitter); e != nil {
+		return e
+	}
+	return Default()
 }
 
 type fieldsKey = bridge.FieldsKey
@@ -83,7 +96,7 @@ func Get(ctx context.Context, key string) (string, bool) {
 }
 
 func Event(ctx context.Context, name string, body Fields) error {
-	return Default().emit(ctx, name, body)
+	return EmitterFromContext(ctx).emit(ctx, name, body)
 }
 
 func (e *Emitter) Event(ctx context.Context, name string, body Fields) error {
@@ -124,7 +137,7 @@ func (e *Emitter) Capture(ctx context.Context, r Record) error {
 		r.Time = time.Now()
 	}
 	r.Time = r.Time.UTC()
-	source := make(map[string]string, len(e.source)+len(r.Source))
+	source := make(Fields, len(e.source)+len(r.Source))
 	maps.Copy(source, e.source)
 	maps.Copy(source, r.Source)
 	r.Source = source

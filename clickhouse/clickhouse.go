@@ -28,7 +28,11 @@ func New(conn Client, table string) (*Sink, error) {
 SETTINGS async_insert = 0,
     date_time_input_format = 'best_effort',
     date_time_overflow_behavior = 'throw',
-    input_format_json_read_objects_as_strings = 1`
+    json_type_escape_dots_in_keys = 1,
+    input_format_try_infer_dates = 0,
+    input_format_try_infer_datetimes = 0,
+    input_format_json_try_infer_numbers_from_strings = 0,
+    input_format_json_read_bools_as_numbers = 0`
 	return dbsink.New("clickhouse", func(ctx context.Context, rows dbsink.Batch) error {
 		return conn.InsertFormat(ctx, "JSONEachRow", query, bytes.NewReader(rows.NDJSON()))
 	}), nil

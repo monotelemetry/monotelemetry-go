@@ -82,7 +82,7 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) error {
 	}
 	r.Time = r.Time.UTC()
 	if r.Source == nil {
-		r.Source = map[string]string{}
+		r.Source = mtel.Fields{}
 	}
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		fields := map[string]string{"trace_id": sc.TraceID().String(), "span_id": sc.SpanID().String()}

@@ -84,7 +84,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers.Set("X-Tenant", "changed")
-	service := mtel.New(map[string]string{"service": "monitor", "env": "test", "priority": "node"}, sink)
+	service := mtel.New(mtel.Fields{"service": "monitor", "env": "test", "priority": "node"}, sink)
 	p := mtel.Baggage("request_id", "note", "priority")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -165,7 +165,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["local"] != nil || inherited["private"] != nil {
 			t.Fatal(log)
 		}
-		if source["priority"].GetStringValue() != "node" || inherited["priority"].GetStringValue() != "normal" || source["service"].GetStringValue() != "monitor" || !strings.HasPrefix(source["location"].GetStringValue(), "integration_test.go:") {
+		if source["priority"].GetStringValue() != "node" || inherited["priority"].GetStringValue() != "normal" || source["service"] != nil || source["location"] != nil || source["env"] != nil {
 			t.Fatal(log)
 		}
 		if log.EventName == "service.checked" && (body["priority"].GetIntValue() != 9 || len(body["readings"].GetArrayValue().Values) != 2) {
@@ -182,7 +182,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 
 func TestHTTPRedirectsAndJSON(t *testing.T) {
 	var out bytes.Buffer
-	mtel.SetDefault(mtel.New(map[string]string{"service": "receiver"}, mtel.JSON(&out)))
+	mtel.SetDefault(mtel.New(mtel.Fields{"service": "receiver"}, mtel.JSON(&out)))
 	defer mtel.SetDefault(nil)
 	p := mtel.Baggage("user_id")
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +297,7 @@ func TestGRPCCollector(t *testing.T) {
 	invalid := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, TraceFlags: flags}))
 	batch := otlp.BatchGRPC(conn)
 	for _, sink := range []mtel.Sink{otlp.GRPC(conn), batch.Emit} {
-		emitter := mtel.New(map[string]string{"service": "frontend"}, sink)
+		emitter := mtel.New(mtel.Fields{"service": "frontend"}, sink)
 		if err := emitter.Event(valid, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +376,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := mtel.New(map[string]string{"service": "flags"}, batch.Emit)
+	service := mtel.New(mtel.Fields{"service": "flags"}, batch.Emit)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if err := service.Event(ctx, "flags.loaded", nil); err != nil {

@@ -31,8 +31,16 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	if parent.Value(bridge.Suppress{}) != nil {
 		return
 	}
+	emitter := p.emitter
+	if emitter == nil {
+		emitter = mtel.EmitterFromContext(parent)
+	}
+	if emitter == nil {
+		return
+	}
 	sc := s.SpanContext()
 	ctx := trace.ContextWithSpanContext(context.Background(), sc)
+	ctx = mtel.WithEmitter(ctx, emitter)
 	ctx = context.WithValue(ctx, bridge.FieldsKey{}, parent.Value(bridge.FieldsKey{}))
 	if _, ok := mtel.Get(ctx, "trace_id"); !ok {
 		ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
@@ -144,8 +152,8 @@ func attributeValue(v attribute.Value) any {
 	}
 }
 
-func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) map[string]string {
-	source := map[string]string{"component": s.InstrumentationScope().Name}
+func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) mtel.Fields {
+	source := mtel.Fields{"component": s.InstrumentationScope().Name}
 	var file string
 	var line int64
 	for _, a := range attrs {
@@ -163,7 +171,7 @@ func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) map[string]stri
 }
 
 func (p *processor) emit(ctx context.Context, r mtel.Record) {
-	if err := p.emitter.Capture(ctx, r); err != nil {
+	if err := mtel.EmitterFromContext(ctx).Capture(ctx, r); err != nil {
 		p.failure.CompareAndSwap(nil, &err)
 	}
 }

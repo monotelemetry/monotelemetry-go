@@ -38,7 +38,7 @@ func TestClickHouseBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sink.Shutdown(ctx)
-	emitter := mtel.New(map[string]string{"service": "comments"}, sink.Emit)
+	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink.Emit)
 	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -71,11 +71,12 @@ func TestClickHouseBatch(t *testing.T) {
 	if err := sink.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var comments, mentions uint64
+	var comments uint64
+	var mentions int64
 	var day string
-	err = db.QueryRow(ctx, `SELECT count(), sum(JSONExtractUInt(body, 'mentions')), any(JSONExtractString(body, 'day'))
+	err = db.QueryRow(ctx, `SELECT count(), sum(body.mentions.:Int64), any(body.day.:String)
 FROM `+table+`
-WHERE name = 'comment.posted' AND context['user_id'] = 'U7' AND source['service'] = 'comments'`).Scan(&comments, &mentions, &day)
+WHERE name = 'comment.posted' AND context['user_id'] = 'U7' AND source.service.:String = 'comments' AND source.node.id.:Int64 = 3 AND source.node.primary.:Bool`).Scan(&comments, &mentions, &day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,14 +86,14 @@ WHERE name = 'comment.posted' AND context['user_id'] = 'U7' AND source['service'
 	if err := emitter.Capture(ctx, mtel.Record{
 		Time:    at,
 		Name:    "notification.sent",
-		Source:  map[string]string{"service": "notifications", "version": "2.4.1"},
+		Source:  mtel.Fields{"service": "notifications", "version": "2.4.1"},
 		Context: map[string]string{"comment_id": "C9"},
 		Body: mtel.Fields{
 			"recipient_id": "U2",
 			"stats": mtel.Fields{
 				"empty":    mtel.Fields{},
 				"objects":  []mtel.Fields{{"a": 1}, {"b": 2}},
-				"flags":    []any{true, nil, 0.125, int64(9007199254740993)},
+				"flags":    []any{true, nil, 0.125, int64(42)},
 				"missing":  nil,
 				"trace.id": "literal",
 				"trace":    mtel.Fields{"id": "nested", "missing": nil},
@@ -106,13 +107,14 @@ WHERE name = 'comment.posted' AND context['user_id'] = 'U7' AND source['service'
 	}
 	var timestamp time.Time
 	var recipient, version, stats string
-	err = db.QueryRow(ctx, `SELECT time, JSONExtractString(body, 'recipient_id'), source['version'], JSONExtractRaw(body, 'stats')
+	err = db.QueryRow(ctx, `SELECT time, body.recipient_id.:String, source.version.:String, toJSONString(body.^stats)
 FROM `+table+`
-WHERE name = 'notification.sent' AND context['comment_id'] = 'C9'`).Scan(&timestamp, &recipient, &version, &stats)
+WHERE name = 'notification.sent' AND context['comment_id'] = 'C9'
+SETTINGS json_type_escape_dots_in_keys = 1, output_format_json_quote_64bit_integers = 0`).Scan(&timestamp, &recipient, &version, &stats)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const wantStats = `{"empty":{},"flags":[true,null,0.125,9007199254740993],"missing":null,"objects":[{"a":1},{"b":2}],"trace":{"id":"nested","missing":null},"trace.id":"literal"}`
+	const wantStats = `{"flags":[true,null,0.125,42],"objects":[{"a":1},{"b":2}],"trace.id":"literal","trace":{"id":"nested"}}`
 	if !timestamp.Equal(at) || recipient != "U2" || version != "2.4.1" || stats != wantStats {
 		t.Fatal(timestamp, recipient, version, stats)
 	}

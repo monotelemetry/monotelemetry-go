@@ -25,7 +25,7 @@ func TestDuckDBBatch(t *testing.T) {
 	}
 	ctx := mtel.With(t.Context(), "user_id", "U7")
 	defer sink.Shutdown(ctx)
-	emitter := mtel.New(map[string]string{"service": "comments"}, sink.Emit)
+	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink.Emit)
 	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ ORDER BY time LIMIT 1`).Scan(&first, &stored)
 	err = db.QueryRowContext(ctx, `SELECT date_trunc('minute', time) AS minute,
        count(*) AS comments, sum(body.mentions) AS mentions
 FROM events
-WHERE name = 'comment.posted' AND source.service = 'comments'
+WHERE name = 'comment.posted' AND source.service = 'comments' AND source.node.id = 3 AND source.node.primary = true
 GROUP BY minute`).Scan(&minute, &comments, &mentions)
 	if err != nil {
 		t.Fatal(err)

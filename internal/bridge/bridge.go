@@ -33,11 +33,11 @@ type Span struct {
 	DroppedAttributes int
 }
 
-func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]string) {
+func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]any) {
 	if pc == 0 {
 		return ctx, nil
 	}
-	source := make(map[string]string, 2)
+	source := make(map[string]any, 2)
 	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
 	if frame.File != "" {
 		source["location"] = filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
