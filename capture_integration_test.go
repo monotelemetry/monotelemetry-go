@@ -65,7 +65,7 @@ func checkCapturedLog(t *testing.T, entry *logs.LogRecord, severity logs.Severit
 		t.Fatal(level, entry)
 	}
 	attrs := values(entry.Attributes)
-	body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+	body := values(attrs["body"].GetKvlistValue().GetValues())
 	if body["msg"] != nil || body["level"] != nil || attrs["msg"] != nil || attrs["level"] != nil {
 		t.Fatal(level, entry)
 	}
@@ -172,8 +172,8 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	for i, name := range []string{"item.created", "log", "log", "stock.adjusted"} {
 		entry := plain[i]
 		attrs := values(entry.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		body := values(attrs["body"].GetKvlistValue().GetValues())
+		inherited := values(attrs["context"].GetKvlistValue().GetValues())
 		if entry.EventName != name || entry.TimeUnixNano == 0 || attrs["code.file.path"].GetStringValue() != "capture_integration_test.go" {
 			t.Fatal(i, entry)
 		}
@@ -185,7 +185,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		}
 		switch i {
 		case 0:
-			if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetValue() != nil || body["message"].GetStringValue() != "item" {
+			if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetStringValue() != name || body["message"].GetStringValue() != "item" {
 				t.Fatal(entry)
 			}
 		case 1:
@@ -209,8 +209,8 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	for i, name := range []string{"span.started", "log", "span.ended", "span.started", "span.ended"} {
 		entry := spans[i]
 		attrs := values(entry.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		body := values(attrs["body"].GetKvlistValue().GetValues())
+		inherited := values(attrs["context"].GetKvlistValue().GetValues())
 		id := sc
 		if i >= 3 {
 			id = other.SpanContext()
@@ -223,7 +223,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		if inherited["trace_id"].GetStringValue() != contextTrace || inherited["span_id"].GetStringValue() != contextSpan {
 			t.Fatal(i, entry)
 		}
-		if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetValue() != nil {
+		if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetStringValue() != name {
 			t.Fatal(i, entry)
 		}
 		if entry.EventName != name || body["duration_ms"] != nil || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
@@ -273,6 +273,9 @@ func TestCapturedLogLevelsToCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	emitter := mtel.New(nil, func(ctx context.Context, r mtel.Record) error {
+		if r.Name != "cache.lookup" || r.Body["event_name"] != nil || r.Body["event.name"] != nil {
+			t.Errorf("captured record: %v", r)
+		}
 		r.Body[slog.MessageKey] = "filtered"
 		return send(ctx, r)
 	})
@@ -284,12 +287,12 @@ func TestCapturedLogLevelsToCollector(t *testing.T) {
 		entry := (<-records).ScopeLogs[0].LogRecords[0]
 		checkCapturedLog(t, entry, severity, level, "filtered")
 		attrs := values(entry.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		body := values(attrs["body"].GetKvlistValue().GetValues())
 		if entry.EventName != "cache.lookup" || body["message"].GetStringValue() != "custom" || body["event.name"] != nil {
 			t.Fatal(level, entry)
 		}
 	}
-	logger := slog.New(mtelslog.New(emitter)).With("event.name", "cache.lookup", "message", "custom")
+	logger := slog.New(mtelslog.New(emitter)).With("event_name", "cache.lookup", "event.name", "cache.lookup", "message", "custom")
 	for _, tc := range []struct {
 		level    slog.Level
 		severity logs.SeverityNumber
@@ -373,15 +376,15 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 		scope := (<-records).ScopeLogs[0]
 		byMessage[scope.LogRecords[0].Body.GetStringValue()] = scope
 	}
-	for i, msg := range []string{"handled", "read", "not an exception", ""} {
+	for i, msg := range []string{"handled", "read", "not an exception", "exception"} {
 		scope := byMessage[msg]
 		if scope == nil {
 			t.Fatalf("missing %q in %v", msg, byMessage)
 		}
 		entry := scope.LogRecords[0]
 		attrs := values(entry.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		body := values(attrs["body"].GetKvlistValue().GetValues())
+		inherited := values(attrs["context"].GetKvlistValue().GetValues())
 		if attrs["error.type"] != nil || attrs["http.method"] != nil || inherited["trace_id"].GetStringValue() != "order-id" || inherited["span_id"].GetStringValue() != "stage-id" {
 			t.Fatal(entry)
 		}
@@ -394,7 +397,11 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		case 1:
-			if scope.Scope.Name != "cache" || attrs["exception.message"].GetStringValue() != "EOF" || body["error"] != nil || body["logger"] != nil || body["stacktrace"] != nil || body["exception_type"] != nil || body["error_type"].GetStringValue() != "business" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.stacktrace"].GetStringValue() == "" {
+			extra := values(body["extra"].GetKvlistValue().GetValues())
+			if extra["error_type"].GetStringValue() != "business" || body["error_type"] != nil || body["exception_type"] != nil {
+				t.Fatal(entry)
+			}
+			if scope.Scope.Name != "cache" || attrs["exception.message"].GetStringValue() != "EOF" || body["error"] != nil || body["logger"] != nil || body["stacktrace"] != nil || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.stacktrace"].GetStringValue() == "" {
 				t.Fatal(scope)
 			}
 		default:
@@ -423,7 +430,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	limits := sdktrace.NewSpanLimits()
 	limits.AttributeCountLimit = 4
 	limits.EventCountLimit = 2
-	limits.AttributePerEventCountLimit = 3
+	limits.AttributePerEventCountLimit = 4
 	limits.LinkCountLimit = 1
 	limits.AttributePerLinkCountLimit = 1
 	provider := sdktrace.NewTracerProvider(
@@ -438,13 +445,19 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	}
 	remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: 0x81, TraceState: state})
 	ctx := trace.ContextWithRemoteSpanContext(t.Context(), remote)
-	_, span := tracer.Start(ctx, "query", trace.WithAttributes(attribute.String("code.function.name", "driver.Query"), attribute.String("mtel.body", "shadow")))
+	_, span := tracer.Start(ctx, "query", trace.WithAttributes(attribute.String("code.function.name", "driver.Query"), attribute.String("body", "shadow")))
 	span.SetAttributes(attribute.String("error.type", "PlanError"), attribute.Float64("db.cost", 2), attribute.Int("dropped", 1))
 	span.AddLink(trace.Link{SpanContext: remote})
 	span.AddLink(trace.Link{SpanContext: remote, Attributes: []attribute.KeyValue{attribute.Int("index", 7), attribute.Int("dropped", 1)}})
 	span.AddEvent("dropped")
 	span.RecordError(errors.New("private"), trace.WithStackTrace(true))
-	span.AddEvent("query.result", trace.WithAttributes(attribute.Bool("db.hit", true), attribute.Int("http.response.status_code", 200), attribute.ByteSlice("db.token", []byte{1, 2}), attribute.Int("dropped", 1)))
+	span.AddEvent("query.result", trace.WithAttributes(
+		attribute.Bool("db.hit", true),
+		attribute.Int("http.response.status_code", 200),
+		attribute.ByteSlice("db.token", []byte{1, 2}),
+		attribute.Int("dropped_attributes_count", 7),
+		attribute.Int("dropped", 1),
+	))
 	span.End()
 	if err := provider.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -464,8 +477,8 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 		}
 		entry := scope.LogRecords[0]
 		attrs := values(entry.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-		if local := values(attrs["mtel.source"].GetKvlistValue().GetValues()); len(local) != 1 || local["service"].GetStringValue() != "local" {
+		body := values(attrs["body"].GetKvlistValue().GetValues())
+		if local := values(attrs["source"].GetKvlistValue().GetValues()); len(local) != 1 || local["service"].GetStringValue() != "local" {
 			t.Fatal(entry)
 		}
 		if entry.EventName != name || entry.ObservedTimeUnixNano == 0 || entry.Flags != uint32(span.SpanContext().TraceFlags()) || entry.SeverityNumber != 0 {
@@ -477,18 +490,21 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		case "query.result":
-			if !attrs["db.hit"].GetBoolValue() || attrs["http.response.status_code"].GetIntValue() != 200 || !bytes.Equal(attrs["db.token"].GetBytesValue(), []byte{1, 2}) || attrs["mtel.dropped_attributes_count"].GetIntValue() != 1 || entry.DroppedAttributesCount != 0 {
+			if !attrs["db.hit"].GetBoolValue() || attrs["http.response.status_code"].GetIntValue() != 200 || !bytes.Equal(attrs["db.token"].GetBytesValue(), []byte{1, 2}) {
+				t.Fatal(entry)
+			}
+			if attrs["dropped_attributes_count"].GetIntValue() != 1 || body["dropped_attributes_count"].GetIntValue() != 7 || entry.DroppedAttributesCount != 0 {
 				t.Fatal(entry)
 			}
 		case "span.started", "span.ended":
 			original := values(body["attributes"].GetKvlistValue().GetValues())
-			if len(original) != 1 || body["dropped_attributes_count"] != nil || original["mtel.body"].GetStringValue() != "shadow" || attrs["code.function.name"].GetStringValue() != "driver.Query" || body["trace_state"].GetStringValue() != "db=read" {
+			if len(original) != 1 || body["dropped_attributes_count"] != nil || original["body"].GetStringValue() != "shadow" || attrs["code.function.name"].GetStringValue() != "driver.Query" || body["trace_state"].GetStringValue() != "db=read" {
 				t.Fatal(entry)
 			}
 			if name == "span.started" {
 				continue
 			}
-			if body["status"].GetStringValue() != "unset" || attrs["error.type"].GetStringValue() != "PlanError" || attrs["db.cost"].GetDoubleValue() != 2 || attrs["mtel.dropped_attributes_count"].GetIntValue() != 1 || entry.DroppedAttributesCount != 0 || body["dropped_links_count"].GetIntValue() != 1 || body["dropped_events_count"].GetIntValue() != 1 {
+			if body["status"].GetStringValue() != "unset" || attrs["error.type"].GetStringValue() != "PlanError" || attrs["db.cost"].GetDoubleValue() != 2 || attrs["dropped_attributes_count"].GetIntValue() != 1 || entry.DroppedAttributesCount != 0 || body["dropped_links_count"].GetIntValue() != 1 || body["dropped_events_count"].GetIntValue() != 1 {
 				t.Fatal(entry)
 			}
 			links := body["links"].GetArrayValue().GetValues()
@@ -527,7 +543,7 @@ func TestSourceMappingToCollector(t *testing.T) {
 		resource := values(res.Resource.Attributes)
 		entry := res.ScopeLogs[0].LogRecords[0]
 		attrs := values(entry.Attributes)
-		source := values(attrs["mtel.source"].GetKvlistValue().GetValues())
+		source := values(attrs["source"].GetKvlistValue().GetValues())
 		if source["service"] != nil || source["component"].GetStringValue() != "user" || attrs["code.function.name"] != nil {
 			t.Fatal(entry)
 		}
@@ -574,7 +590,7 @@ func TestTypedSourceAndLogKeepInputsAcrossSinks(t *testing.T) {
 	entry := res.ScopeLogs[0].LogRecords[0]
 	checkCapturedLog(t, entry, 13, "WARN", "saved")
 	attrs := values(entry.Attributes)
-	local := values(attrs["mtel.source"].GetKvlistValue().GetValues())
+	local := values(attrs["source"].GetKvlistValue().GetValues())
 	node := values(local["node"].GetKvlistValue().GetValues())
 	if local["service.name"] != nil || local["process_id"] != nil || local["service"].GetStringValue() != "local" || local["region"] == nil || local["region"].GetBoolValue() || !node["active"].GetBoolValue() || node["roles"].GetArrayValue().GetValues()[0].GetStringValue() != "worker" {
 		t.Fatal(entry)
@@ -608,8 +624,8 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 	for i, id := range []string{"P43", "P42", "", "P43"} {
 		row := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(row.Attributes)
-		fields := values(attrs["mtel.context"].GetKvlistValue().GetValues())
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+		fields := values(attrs["context"].GetKvlistValue().GetValues())
+		body := values(attrs["body"].GetKvlistValue().GetValues())
 		if fields["post_id"].GetStringValue() != id || body[""] != nil {
 			t.Fatal(row)
 		}
@@ -642,6 +658,12 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	emitter := mtel.New(nil, func(ctx context.Context, r mtel.Record) error {
+		if r.Name == "log" {
+			extra, _ := r.Body["extra"].(mtel.Fields)
+			if r.Body["error_type"] != "*errors.errorString" || r.Body["exception_type"] != "custom" || extra["error_type"] != "business" || extra["msg"] != "note" || extra["level"] != "user" {
+				t.Fatal(r)
+			}
+		}
 		if r.Body["msg"] == "remove" {
 			delete(r.Body, "cause")
 		}
@@ -649,7 +671,7 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 	})
 	logger := slog.New(mtelslog.New(emitter))
 	for _, msg := range []string{"keep", "remove"} {
-		logger.ErrorContext(t.Context(), msg, "cause", io.EOF, "error_type", "business", "exception_type", "custom")
+		logger.ErrorContext(t.Context(), msg, "cause", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
 	}
 	input := mtel.Fields{"cause": io.EOF, "error_type": "business", "exception_type": "custom"}
 	if err := emitter.Event(t.Context(), "document.read", input); err != nil {
@@ -661,11 +683,22 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 	for i := range 3 {
 		row := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(row.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-		if body["error_type"].GetStringValue() != "business" || body["exception_type"].GetStringValue() != "custom" {
+		body := values(attrs["body"].GetKvlistValue().GetValues())
+		if body["exception_type"].GetStringValue() != "custom" {
+			t.Fatal(row)
+		}
+		if i < 2 {
+			extra := values(body["extra"].GetKvlistValue().GetValues())
+			if extra["error_type"].GetStringValue() != "business" || extra["msg"].GetStringValue() != "note" || extra["level"].GetStringValue() != "user" {
+				t.Fatal(row)
+			}
+		} else if body["error_type"].GetStringValue() != "business" || body["extra"] != nil {
 			t.Fatal(row)
 		}
 		if i == 0 {
+			if body["error_type"] != nil {
+				t.Fatal(row)
+			}
 			if attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.message"].GetStringValue() != "EOF" {
 				t.Fatal(row)
 			}
@@ -675,5 +708,34 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 		if i == 2 && (body["cause"].GetStringValue() != "EOF" || row.SeverityNumber != 0) {
 			t.Fatal(row)
 		}
+	}
+}
+
+func TestZapConflictingKeysToCollector(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	send, err := otlp.HTTP(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := mtel.New(nil, func(ctx context.Context, r mtel.Record) error {
+		extra, _ := r.Body["extra"].(mtel.Fields)
+		if r.Body["logger"] != "worker" || extra["logger"] != "field" || extra["stacktrace"] != "app" || extra["extra"] != "original" {
+			t.Fatal(r)
+		}
+		return send(ctx, r)
+	})
+	logger := zap.New(mtelzap.New(t.Context(), app), zap.AddStacktrace(zap.ErrorLevel)).Named("worker")
+	logger.Error("read", zap.NamedError("msg", io.EOF), zap.String("logger", "field"), zap.String("stacktrace", "app"), zap.String("extra", "original"))
+	scope := (<-records).ScopeLogs[0]
+	record := scope.LogRecords[0]
+	checkCapturedLog(t, record, 17, "error", "read")
+	attrs := values(record.Attributes)
+	body := values(attrs["body"].GetKvlistValue().GetValues())
+	extra := values(body["extra"].GetKvlistValue().GetValues())
+	if scope.Scope.Name != "worker" || attrs["exception.message"].GetStringValue() != "EOF" || !strings.Contains(attrs["exception.stacktrace"].GetStringValue(), "TestZapConflictingKeysToCollector") {
+		t.Fatal(scope)
+	}
+	if len(body) != 1 || len(extra) != 3 || extra["logger"].GetStringValue() != "field" || extra["stacktrace"].GetStringValue() != "app" || extra["extra"].GetStringValue() != "original" {
+		t.Fatal(record)
 	}
 }

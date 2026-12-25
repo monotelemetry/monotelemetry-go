@@ -17,8 +17,6 @@ type SpanKey struct{}
 type Log struct {
 	Named     bool
 	ErrorPath []string
-	ErrorType string
-	TypeKey   string
 	Stack     bool
 }
 

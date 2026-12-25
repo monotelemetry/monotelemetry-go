@@ -158,6 +158,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 	record.SetTimestamp(r.Time)
 	record.SetObservedTimestamp(time.Now())
 	record.SetEventName(r.Name)
+	record.SetBody(attribute.StringValue(r.Name))
 	span, isSpan := ctx.Value(bridge.SpanKey{}).(bridge.Span)
 	local, err := jsonFields(r.Source)
 	if err != nil {
@@ -186,9 +187,9 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContext{})
 	}
 	attrs := map[string]any{
-		"mtel.body":    body,
-		"mtel.source":  local,
-		"mtel.context": fields,
+		"body":    body,
+		"source":  local,
+		"context": fields,
 	}
 	scope := "monotelemetry"
 	if native, captured := ctx.Value(bridge.LogKey{}).(bridge.Log); captured {
@@ -201,9 +202,6 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			record.SetBody(attribute.StringValue(msg))
 			delete(body, slog.MessageKey)
 		}
-		if body["event.name"] == r.Name {
-			delete(body, "event.name")
-		}
 		if name, ok := body["logger"].(string); native.Named && ok && name != "" {
 			scope = name
 			delete(body, "logger")
@@ -211,11 +209,9 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 		if len(native.ErrorPath) > 0 {
 			if msg, ok := takeError(body, native.ErrorPath); ok {
 				attrs["exception.message"] = msg
-				if native.TypeKey == "" {
-					attrs["exception.type"] = native.ErrorType
-				} else if kind, ok := body[native.TypeKey].(string); ok {
+				if kind, ok := body["error_type"].(string); ok {
 					attrs["exception.type"] = kind
-					delete(body, native.TypeKey)
+					delete(body, "error_type")
 				}
 				if stack, ok := body["stacktrace"].(string); native.Stack && ok {
 					attrs["exception.stacktrace"] = stack
@@ -230,7 +226,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			delete(local, "component")
 		}
 		if span.DroppedAttributes > 0 {
-			attrs["mtel.dropped_attributes_count"] = span.DroppedAttributes
+			attrs["dropped_attributes_count"] = span.DroppedAttributes
 		}
 		original := body
 		if !span.Event {

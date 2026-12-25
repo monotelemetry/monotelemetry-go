@@ -52,7 +52,7 @@ func (c core) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedE
 func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 	ctx := c.ctx
 	enc := zapcore.NewMapObjectEncoder()
-	var native logbridge.Fields
+	native := logbridge.Fields{Logger: e.LoggerName, Stacktrace: e.Stack}
 	var path []string
 	for _, fields := range [][]zapcore.Field{c.bound, fields} {
 		for _, f := range fields {
@@ -72,14 +72,6 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 				path = append(path, f.Key)
 			}
 		}
-	}
-	if _, exists := enc.Fields["logger"]; !exists && e.LoggerName != "" {
-		native.Named = true
-		enc.Fields["logger"] = e.LoggerName
-	}
-	if _, exists := enc.Fields["stacktrace"]; !exists && e.Stack != "" {
-		native.Stack = true
-		enc.Fields["stacktrace"] = e.Stack
 	}
 	return native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
 }

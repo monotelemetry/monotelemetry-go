@@ -156,9 +156,9 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		log := resource.ScopeLogs[0].LogRecords[0]
 		names[log.EventName]++
 		attrs := values(log.Attributes)
-		body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
-		source := values(attrs["mtel.source"].GetKvlistValue().GetValues())
-		inherited := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+		body := values(attrs["body"].GetKvlistValue().GetValues())
+		source := values(attrs["source"].GetKvlistValue().GetValues())
+		inherited := values(attrs["context"].GetKvlistValue().GetValues())
 		if len(attrs) != 6 || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
@@ -260,12 +260,12 @@ func TestGRPCCollector(t *testing.T) {
 			for _, scope := range resource.ScopeLogs {
 				for _, entry := range scope.LogRecords {
 					attrs := values(entry.Attributes)
-					ctx := values(attrs["mtel.context"].GetKvlistValue().GetValues())
+					ctx := values(attrs["context"].GetKvlistValue().GetValues())
 					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
 						t.Error(entry)
 					}
 					if entry.EventName == "cart.item_added" {
-						body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+						body := values(attrs["body"].GetKvlistValue().GetValues())
 						if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
 							t.Error(entry)
 						}
@@ -348,12 +348,12 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 				for _, log := range scope.LogRecords {
 					n++
 					attrs := values(log.Attributes)
-					for _, key := range []string{"mtel.body", "mtel.source", "mtel.context"} {
+					for _, key := range []string{"body", "source", "context"} {
 						if attrs[key].GetKvlistValue() == nil {
 							t.Errorf("missing %s", key)
 						}
 					}
-					body := values(attrs["mtel.body"].GetKvlistValue().GetValues())
+					body := values(attrs["body"].GetKvlistValue().GetValues())
 					if log.EventName == "flag.evaluated" && body["index"].GetIntValue() < 3072 {
 						t.Error("retained an older event instead of the latest 1024")
 					}
