@@ -34,14 +34,11 @@ func TestPostgres(t *testing.T) {
 	}
 	emitter := mtel.New(mtel.Fields{"service": "test"}, sink)
 	ctx := mtel.With(t.Context(), "user_id", "U7")
-	if err := emitter.Event(ctx, "comment.posted", mtel.Fields{"data": []any{true, nil, 42, "中文"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := emitter.Event(ctx, "index.raw", mtel.Fields{"files": []string{"a\x00b"}}); err == nil {
-		t.Fatal("expected an error for a NUL in a JSON string")
-	}
-	if err := emitter.Event(ctx, "index.finished", mtel.Fields{"text": "\\u0000"}); err != nil {
-		t.Fatal(err)
+	emitter.Event(ctx, "comment.posted", mtel.Fields{"data": []any{true, nil, 42, "中文"}})
+	emitter.Event(ctx, "index.raw", mtel.Fields{"files": []string{"a\x00b"}})
+	emitter.Event(ctx, "index.finished", mtel.Fields{"text": "\\u0000"})
+	if err := sink.Flush(t.Context()); err == nil || emitter.Failures() != 1 {
+		t.Fatalf("expected one rejected event, got %d failures, %v", emitter.Failures(), err)
 	}
 	if err := sink.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)

@@ -39,9 +39,7 @@ func TestClickHouseBatch(t *testing.T) {
 	}
 	defer sink.Shutdown(ctx)
 	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink)
-	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(ctx, "comment.posted", nil)
 	if err := sink.Flush(ctx); err == nil || strings.Contains(err.Error(), table) {
 		t.Fatalf("unexpected missing table error: %v", err)
 	}

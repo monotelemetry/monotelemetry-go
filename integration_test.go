@@ -58,14 +58,12 @@ type monitor struct {
 }
 
 func (s monitor) Check(ctx context.Context, r *pb.HealthCheckRequest) (*pb.HealthCheckResponse, error) {
-	err := s.service.Event(ctx, "service.checked", mtel.Fields{"target": r.Service, "readings": []int{1, 2}, "priority": 9})
-	return &pb.HealthCheckResponse{Status: pb.HealthCheckResponse_SERVING}, err
+	s.service.Event(ctx, "service.checked", mtel.Fields{"target": r.Service, "readings": []int{1, 2}, "priority": 9})
+	return &pb.HealthCheckResponse{Status: pb.HealthCheckResponse_SERVING}, nil
 }
 
 func (s monitor) Watch(r *pb.HealthCheckRequest, stream pb.Health_WatchServer) error {
-	if err := s.service.Event(stream.Context(), "service.watched", mtel.Fields{"target": r.Service}); err != nil {
-		return err
-	}
+	s.service.Event(stream.Context(), "service.watched", mtel.Fields{"target": r.Service})
 	return stream.Send(&pb.HealthCheckResponse{Status: pb.HealthCheckResponse_SERVING})
 }
 
@@ -196,9 +194,7 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.JSON(&out))
 	p := mtel.Propagation()
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := receiver.Event(r.Context(), "request.received", nil); err != nil {
-			t.Error(err)
-		}
+		receiver.Event(r.Context(), "request.received", nil)
 	}), p))
 	defer target.Close()
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -224,9 +220,7 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 	sink := httpSink(t, redirect.URL, otlploghttp.WithHTTPClient(&http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}))
-	if err := mtel.New(nil, sink).Event(ctx, "private.event", nil); err != nil {
-		t.Fatal(err)
-	}
+	mtel.New(nil, sink).Event(ctx, "private.event", nil)
 	d := json.NewDecoder(&out)
 	for _, id := range []string{"U7", "", "explicit", ""} {
 		var r mtel.Record
@@ -318,18 +312,10 @@ func TestGRPCCollector(t *testing.T) {
 		provider := sdklog.NewLoggerProvider(sdklog.WithProcessor(processor))
 		sink := opentelemetry.NewSink(provider)
 		emitter := mtel.New(mtel.Fields{"service": "frontend"}, sink)
-		if err := emitter.Event(valid, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
-			t.Fatal(err)
-		}
-		if err := emitter.Event(ctx, "cart.opened", nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := emitter.Event(invalid, "cart.closed", nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := emitter.Event(ctx, "unsupported.event", nil); err != nil {
-			t.Fatalf("collector feedback reached the call site: %v", err)
-		}
+		emitter.Event(valid, "cart.item_added", mtel.Fields{"quantity": 2})
+		emitter.Event(ctx, "cart.opened", nil)
+		emitter.Event(invalid, "cart.closed", nil)
+		emitter.Event(ctx, "unsupported.event", nil)
 		if err := provider.Shutdown(t.Context()); err != nil && !strings.Contains(err.Error(), "record rejected") {
 			t.Fatal(err)
 		}
@@ -392,9 +378,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	service := mtel.New(mtel.Fields{"service": "flags"}, opentelemetry.NewSink(provider))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := service.Event(ctx, "flags.loaded", nil); err != nil {
-		t.Fatal(err)
-	}
+	service.Event(ctx, "flags.loaded", nil)
 	select {
 	case <-started:
 	case <-ctx.Done():
@@ -402,11 +386,8 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	}
 	for i := range 1536 {
 		tags := []string{"original"}
-		err := service.Event(ctx, "flag.evaluated", mtel.Fields{"tags": tags, "index": i})
+		service.Event(ctx, "flag.evaluated", mtel.Fields{"tags": tags, "index": i})
 		tags[0] = "modified"
-		if err != nil {
-			t.Fatal(err)
-		}
 	}
 	resume()
 	if err := provider.Shutdown(ctx); err != nil {

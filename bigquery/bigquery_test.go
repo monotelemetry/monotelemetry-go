@@ -53,9 +53,7 @@ func TestBigQuery(t *testing.T) {
 	}
 	app := mtel.New(nil, sink)
 	for i := range 2 {
-		if err := app.Event(mtel.With(t.Context(), "user_id", "U7"), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}}); err != nil {
-			t.Fatal(err)
-		}
+		app.Event(mtel.With(t.Context(), "user_id", "U7"), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}})
 		if err := sink.Flush(t.Context()); (err == nil) != (i == 0) {
 			t.Fatalf("batch %d: %v", i, err)
 		}
@@ -86,9 +84,7 @@ func TestEmulator(t *testing.T) {
 	}
 	app := mtel.New(mtel.Fields{"service": "go"}, sink)
 	key := fmt.Sprint(time.Now().UnixNano())
-	if err := app.Event(mtel.With(t.Context(), "request_id", key), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}}); err != nil {
-		t.Fatal(err)
-	}
+	app.Event(mtel.With(t.Context(), "request_id", key), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}})
 	if err := sink.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}

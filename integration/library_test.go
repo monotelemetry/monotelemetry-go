@@ -11,9 +11,7 @@ import (
 
 func TestLibraryUsesApplicationEmitter(t *testing.T) {
 	ctx := mtel.With(t.Context(), "post_id", "P42")
-	if err := comments.Post(ctx, "before"); err != nil {
-		t.Fatal(err)
-	}
+	comments.Post(ctx, "before")
 
 	var records []mtel.Record
 	sink := mtel.TraceIdSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
@@ -26,12 +24,8 @@ func TestLibraryUsesApplicationEmitter(t *testing.T) {
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 	ctx = mtel.Propagation().ExtractTrace(ctx, []string{parent}, nil)
 	local := mtel.WithEmitter(ctx, mtel.New(mtel.Fields{"service": "job"}, sink))
-	if err := comments.Post(local, "C1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := comments.Post(ctx, "C2"); err != nil {
-		t.Fatal(err)
-	}
+	comments.Post(local, "C1")
+	comments.Post(ctx, "C2")
 
 	if len(records) != 2 {
 		t.Fatal(records)

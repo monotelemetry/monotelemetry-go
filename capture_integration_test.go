@@ -140,9 +140,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	spanID := trace.SpanID{2}
 	ctx := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: 1}))
 	ctx = mtel.With(ctx, "product_id", "P42")
-	if err := emitter.Event(ctx, "item.created", mtel.Fields{"message": "item"}); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(ctx, "item.created", mtel.Fields{"message": "item"})
 	logger.With("cache", "local").WithGroup("payload").WarnContext(ctx, "lookup", slog.Int("count", 2), "err", errors.New("missing"))
 	slog.NewLogLogger(handler, slog.LevelError).Print("legacy")
 	zap.New(mtelzap.New(ctx, emitter), zap.AddCaller()).Named("store").With(zap.String("event.name", "stock.adjusted")).Info("stored", zap.Int("quantity", 3))
@@ -369,9 +367,7 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 	logger.WithGroup("payload").InfoContext(ctx, "handled", slog.Any("cause", errors.New("private")))
 	zap.New(mtelzap.New(ctx, emitter), zap.AddStacktrace(zap.ErrorLevel)).Named("cache").With(zap.Error(io.EOF)).Error("read", zap.String("error_type", "business"))
 	logger.ErrorContext(ctx, "not an exception", "err", "timeout", "error.type", "domain", "error_type", "business", "exception.type", "custom", "http.method", "VERIFY")
-	if err := emitter.Event(business, "exception", mtel.Fields{"error.type": "domain", "error_type": "business", "exception.type": "custom", "trace_id": traceID.String(), "span_id": spanID.String()}); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(business, "exception", mtel.Fields{"error.type": "domain", "error_type": "business", "exception.type": "custom", "trace_id": traceID.String(), "span_id": spanID.String()})
 	if err := processor.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -526,9 +522,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 func TestConfiguredSourceWinsOverCallsite(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	emitter := mtel.New(mtel.Fields{"component": "app", "location": "client.go:42"}, httpSink(t, endpoint))
-	if err := emitter.Event(t.Context(), "file.saved", mtel.Fields{"component": "payload"}); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(t.Context(), "file.saved", mtel.Fields{"component": "payload"})
 	slog.New(mtelslog.New(emitter)).WarnContext(t.Context(), "saved")
 	for range 2 {
 		log := (<-records).ScopeLogs[0].LogRecords[0]
@@ -684,9 +678,7 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 		logger.ErrorContext(t.Context(), msg, "remove", msg == "remove", "cause", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
 	}
 	input := mtel.Fields{"cause": io.EOF, "error_type": "business", "exception_type": "custom"}
-	if err := emitter.Event(t.Context(), "document.read", input); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(t.Context(), "document.read", input)
 	if len(records) != 3 || input["cause"] != io.EOF {
 		t.Fatal(len(records), input)
 	}

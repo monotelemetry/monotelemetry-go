@@ -26,9 +26,7 @@ func TestDuckDBBatch(t *testing.T) {
 	ctx := mtel.With(t.Context(), "user_id", "U7")
 	defer sink.Shutdown(ctx)
 	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink)
-	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(ctx, "comment.posted", nil)
 	var failure *driver.Error
 	if err := sink.Flush(ctx); !errors.As(err, &failure) || failure.Type != driver.ErrorTypeCatalog {
 		t.Fatalf("expected a missing table error, got %v", err)

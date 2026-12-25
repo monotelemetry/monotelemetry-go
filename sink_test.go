@@ -20,15 +20,9 @@ func TestDefaultOnce(t *testing.T) {
 		t.Fatal("default must be initialized exactly once")
 	}
 	local := WithEmitter(t.Context(), second)
-	if err := Event(local, "a", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := first.Event(local, "b", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := Event(t.Context(), "c", nil); err != nil {
-		t.Fatal(err)
-	}
+	Event(local, "a", nil)
+	first.Event(local, "b", nil)
+	Event(t.Context(), "c", nil)
 	if !slices.Equal(events, []string{"local", "default", "default"}) {
 		t.Fatal(events)
 	}
@@ -61,19 +55,17 @@ func TestMultiSinkAndFilters(t *testing.T) {
 	)
 	e := New(Fields{"service": "comments"}, composite)
 	ctx := With(t.Context(), "user_id", "U7")
-	if err := e.Event(ctx, "ignored", Fields{"error": earlyError{}}); err != nil {
-		t.Fatal(err)
-	}
+	e.Event(ctx, "ignored", Fields{"error": earlyError{}})
 	for _, count := range []int{0, 1} {
-		if err := e.Event(ctx, "comment.posted", Fields{"mentions": count}); !errors.Is(err, failure) {
-			t.Fatal(err)
-		}
+		e.Event(ctx, "comment.posted", Fields{"mentions": count})
 	}
-	if err := e.Event(ctx, "notification.sent", nil); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(events, []string{"comment.posted", "notification.sent"}) {
+	e.Event(ctx, "notification.sent", nil)
+	if e.Failures() != 2 || !slices.Equal(events, []string{"comment.posted", "notification.sent"}) {
 		t.Fatal(events)
+	}
+	err := e.Capture(ctx, Record{Name: "comment.posted"})
+	if !errors.Is(err, failure) || e.Failures() != 3 {
+		t.Fatalf("capture error %v, failures %d", err, e.Failures())
 	}
 }
 
@@ -95,9 +87,7 @@ func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 		return nil
 	})
 	app := New(source, MultiSink(change, check))
-	if err := app.Event(t.Context(), "order.created", body); err != nil {
-		t.Fatal(err)
-	}
+	app.Event(t.Context(), "order.created", body)
 	if err := check.Emit(t.Context(), Record{Source: source, Body: body}); err != nil {
 		t.Fatal(err)
 	}

@@ -43,9 +43,7 @@ func TestTraceRelay(t *testing.T) {
 			mtel.SinkFunc(func(_ context.Context, r mtel.Record) error { plain = r; return nil }),
 			mtel.TraceIdSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) error { output = r; return nil })),
 		))
-		if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
-			t.Fatal(err)
-		}
+		emitter.Event(ctx, "comment.posted", nil)
 		if !reflect.DeepEqual(plain.Context, map[string]string{"post_id": "P42", "user_id": "U7"}) {
 			t.Fatalf("plain: %v", plain.Context)
 		}
@@ -57,13 +55,15 @@ func TestTraceRelay(t *testing.T) {
 		}
 		span := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
 		active := trace.ContextWithSpanContext(ctx, span)
-		if err := emitter.Event(active, "comment.indexed", nil); err != nil || output.Context["trace_id"] != span.TraceID().String() {
-			t.Fatalf("active: %v %v", err, output)
+		emitter.Event(active, "comment.indexed", nil)
+		if output.Context["trace_id"] != span.TraceID().String() {
+			t.Fatalf("active: %v", output)
 		}
 		if p, _ := mtel.Propagation().InjectTrace(active); p != "" {
 			t.Error("overrode active span")
 		}
-		if err := emitter.Event(mtel.With(ctx, "trace_id", "own"), "comment.hidden", nil); err != nil || output.Context["trace_id"] != "own" {
+		emitter.Event(mtel.With(ctx, "trace_id", "own"), "comment.hidden", nil)
+		if output.Context["trace_id"] != "own" {
 			t.Fatal("overrode explicit trace")
 		}
 	})).ServeHTTP(httptest.NewRecorder(), incoming)
@@ -198,9 +198,7 @@ func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
 		received = r
 		return nil
 	}))
-	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Event(ctx, "comment.posted", nil)
 	if !reflect.DeepEqual(received.Context, map[string]string{"post_id": "P42", "user_id": "U7"}) {
 		t.Fatalf("wire metadata in the record: %v", received.Context)
 	}

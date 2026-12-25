@@ -31,9 +31,7 @@ func (tr *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if _, ok := mtel.Get(req.Context(), "post_id"); ok {
 		return nil, errors.New("leaked request context")
 	}
-	if err := tr.emitter.Event(req.Context(), "recursive", nil); err != nil {
-		return nil, err
-	}
+	tr.emitter.Event(req.Context(), "recursive", nil)
 	return http.DefaultTransport.RoundTrip(req)
 }
 
@@ -84,7 +82,8 @@ func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) *s
 		t.Fatal(err)
 	}
 	tr.emitter = mtel.New(nil, mtel.SinkFunc(func(context.Context, mtel.Record) error {
-		return errors.New("recursive export")
+		t.Error("recursive export")
+		return nil
 	}))
 	t.Cleanup(func() { _ = sink.Shutdown(context.Background()) })
 	return sink
@@ -104,9 +103,7 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 	})
 	ctx := trace.ContextWithRemoteSpanContext(t.Context(), span)
 	for _, current := range []context.Context{ctx, mtel.With(ctx, "trace_id", "own"), t.Context()} {
-		if err := emitter.Event(current, "comment.posted", nil); err != nil {
-			t.Fatal(err)
-		}
+		emitter.Event(current, "comment.posted", nil)
 	}
 	if err := sink.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -145,17 +142,11 @@ func TestAppend(t *testing.T) {
 	cancel()
 	nested[0] = false
 	row.Context["user_id"] = "changed"
-	if err := emitter.Event(t.Context(), "empty", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := emitter.Event(ctx, "canceled", nil); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if err := emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()}); err == nil {
-		t.Fatal("accepted invalid JSON")
-	}
-	if err := sink.Flush(t.Context()); err != nil {
-		t.Fatal(err)
+	emitter.Event(t.Context(), "empty", nil)
+	emitter.Event(ctx, "canceled", nil)
+	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()})
+	if err := sink.Flush(t.Context()); !errors.Is(err, context.Canceled) || emitter.Failures() != 2 || !strings.Contains(err.Error(), "unconfirmed events: 2") {
+		t.Fatalf("missing rejected events: %v, failures %d", err, emitter.Failures())
 	}
 	if err := sink.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -198,9 +189,7 @@ func TestFailedAppend(t *testing.T) {
 	})
 	e := mtel.New(nil, sink)
 	ctx := t.Context()
-	if err := e.Event(ctx, "missing", nil); err != nil {
-		t.Fatal(err)
-	}
+	e.Event(ctx, "missing", nil)
 	wait, cancel := context.WithCancel(ctx)
 	defer cancel()
 	result := make(chan error, 1)
@@ -220,19 +209,16 @@ func TestFailedAppend(t *testing.T) {
 	if !errors.As(err, &api) || api.HTTPStatus != http.StatusNotFound || strings.Contains(err.Error(), "fake-local-key") {
 		t.Fatal("missing or unsafe append error")
 	}
-	if err := e.Event(ctx, "valid", nil); err != nil {
-		t.Fatal(err)
-	}
+	e.Event(ctx, "valid", nil)
 	if err := sink.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Event(ctx, "mismatch", nil); err != nil {
-		t.Fatal(err)
-	}
+	e.Event(ctx, "mismatch", nil)
 	if sink.Shutdown(ctx) == nil || sink.Shutdown(ctx) == nil || calls.Load() != 3 {
 		t.Fatal("lost failure or replayed append")
 	}
-	if e.Event(ctx, "late", nil) == nil || sink.Flush(ctx) == nil {
+	e.Event(ctx, "late", nil)
+	if e.Failures() != 1 || sink.Flush(ctx) == nil {
 		t.Fatal("sink still open")
 	}
 }
@@ -255,28 +241,23 @@ func TestSlowAppend(t *testing.T) {
 	})
 	e := mtel.New(nil, sink)
 	ctx := t.Context()
-	if err := e.Event(ctx, "slow", nil); err != nil {
-		t.Fatal(err)
-	}
+	e.Event(ctx, "slow", nil)
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("partial batch was not exported")
 	}
-	var accepted atomic.Int64
 	var producers sync.WaitGroup
 	for range 8 {
 		producers.Go(func() {
 			for range 512 {
-				if e.Event(ctx, "queued", nil) == nil {
-					accepted.Add(1)
-				}
+				e.Event(ctx, "queued", nil)
 			}
 		})
 	}
 	producers.Wait()
-	if accepted.Load() != 2048 {
-		t.Fatalf("accepted %d events into a blocked queue", accepted.Load())
+	if e.Failures() != 2048 {
+		t.Fatalf("rejected %d events in a blocked queue", e.Failures())
 	}
 	wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
@@ -287,7 +268,7 @@ func TestSlowAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	unblock()
-	if err := sink.Shutdown(ctx); err != nil || delivered.Load() != accepted.Load()+1 {
+	if err := sink.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "unconfirmed events: 2048") || delivered.Load() != 2049 {
 		t.Fatalf("delivered %d rows, error %v", delivered.Load(), err)
 	}
 }

@@ -28,8 +28,9 @@ type Record struct {
 }
 
 type Emitter struct {
-	source Fields
-	sink   Sink
+	source   Fields
+	sink     Sink
+	failures atomic.Uint64
 }
 
 var current atomic.Pointer[Emitter]
@@ -110,17 +111,24 @@ func Get(ctx context.Context, key string) (string, bool) {
 	return v, ok
 }
 
-func Event(ctx context.Context, name string, body Fields) error {
-	return EmitterFromContext(ctx).emit(ctx, name, body)
+func Event(ctx context.Context, name string, body Fields) {
+	EmitterFromContext(ctx).emit(ctx, name, body)
 }
 
-func (e *Emitter) Event(ctx context.Context, name string, body Fields) error {
-	return e.emit(ctx, name, body)
+func (e *Emitter) Event(ctx context.Context, name string, body Fields) {
+	e.emit(ctx, name, body)
 }
 
-func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
+func (e *Emitter) Failures() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.failures.Load()
+}
+
+func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil || !e.sink.Enabled(name) {
-		return nil
+		return
 	}
 	var pcs [1]uintptr
 	runtime.Callers(3, pcs[:])
@@ -141,7 +149,7 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
 			body[key] = v.Error()
 		}
 	}
-	return e.capture(ctx, Record{Name: name, Body: body, Source: source}, true)
+	_ = e.capture(ctx, Record{Name: name, Body: body, Source: source}, true)
 }
 
 func (e *Emitter) Capture(ctx context.Context, r Record) error {
@@ -173,5 +181,9 @@ func (e *Emitter) capture(ctx context.Context, r Record, generated bool) error {
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	return e.sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
+	err := e.sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
+	if err != nil {
+		e.failures.Add(1)
+	}
+	return err
 }

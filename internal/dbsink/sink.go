@@ -31,7 +31,7 @@ type writeError struct {
 }
 
 func (e *writeError) Error() string {
-	return fmt.Sprintf("%s: batch write failed (unconfirmed events: %d)", e.backend, e.count)
+	return fmt.Sprintf("%s: delivery failed (unconfirmed events: %d)", e.backend, e.count)
 }
 
 func (e *writeError) Unwrap() error {
@@ -39,6 +39,7 @@ func (e *writeError) Unwrap() error {
 }
 
 type Sink struct {
+	backend  string
 	validate func([]byte) error
 	queue    chan []byte
 	flush    chan barrier
@@ -56,11 +57,12 @@ type barrier struct {
 
 func New(backend string, write func(context.Context, Batch) error) *Sink {
 	s := &Sink{
-		queue: make(chan []byte, 2048),
-		flush: make(chan barrier),
-		done:  make(chan struct{}),
+		backend: backend,
+		queue:   make(chan []byte, 2048),
+		flush:   make(chan barrier),
+		done:    make(chan struct{}),
 	}
-	go s.run(backend, write)
+	go s.run(write)
 	return s
 }
 
@@ -74,7 +76,16 @@ var errFull = errors.New("mtel: database queue full")
 
 func (*Sink) Enabled(string) bool { return true }
 
-func (s *Sink) Emit(ctx context.Context, r mtel.Record) error {
+func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
+	defer func() {
+		if err != nil {
+			s.mu.Lock()
+			if !s.closed {
+				s.recordFailure(err, 1)
+			}
+			s.mu.Unlock()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -164,6 +175,13 @@ func (s *Sink) Shutdown(ctx context.Context) error {
 	}
 }
 
+func (s *Sink) recordFailure(err error, count int) {
+	if s.err == nil {
+		s.err = &writeError{backend: s.backend, cause: err}
+	}
+	s.err.count += count
+}
+
 func (s *Sink) failure() error {
 	if s.err != nil {
 		return s.err
@@ -171,7 +189,7 @@ func (s *Sink) failure() error {
 	return nil
 }
 
-func (s *Sink) run(backend string, write func(context.Context, Batch) error) {
+func (s *Sink) run(write func(context.Context, Batch) error) {
 	defer close(s.done)
 	ctx := context.WithValue(context.Background(), bridge.Suppress{}, true)
 	rows := make(Batch, 0, 256)
@@ -185,17 +203,14 @@ func (s *Sink) run(backend string, write func(context.Context, Batch) error) {
 		target, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := write(target, rows)
 		cancel()
-		if err != nil {
-			if s.err == nil {
-				s.err = &writeError{backend: backend, cause: err}
-			}
-			s.err.count += len(rows)
-		}
-		clear(rows)
-		rows = rows[:0]
 		s.mu.Lock()
+		if err != nil {
+			s.recordFailure(err, len(rows))
+		}
 		s.buffered -= size
 		s.mu.Unlock()
+		clear(rows)
+		rows = rows[:0]
 		size = 0
 	}
 	add := func(row []byte) {
@@ -226,11 +241,13 @@ func (s *Sink) run(backend string, write func(context.Context, Batch) error) {
 				add(<-s.queue)
 			}
 			flush()
+			s.mu.Lock()
 			select {
 			case b.result <- s.failure():
 				s.err = nil
 			case <-b.canceled:
 			}
+			s.mu.Unlock()
 		}
 	}
 }

@@ -28,25 +28,18 @@ func TestScopedEmitter(t *testing.T) {
 				t.Fatalf("unexpected location: %v", r.Source["location"])
 			}
 			got = append(got, service+"."+r.Name)
-			return mtel.Event(ctx, "recursive", nil)
+			mtel.Event(ctx, "recursive", nil)
+			return nil
 		}))
 	}
 	app, worker, audit := newEmitter("app"), newEmitter("worker"), newEmitter("audit")
 	outer := mtel.With(t.Context(), "file_id", "F42")
 	inner := mtel.WithEmitter(outer, worker)
-	emit := func(ctx context.Context, name string) {
-		t.Helper()
-		if err := mtel.Event(ctx, name, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	emit(inner, "start")
-	emit(mtel.WithEmitter(inner, audit), "nested")
-	if err := app.Event(inner, "explicit", nil); err != nil {
-		t.Fatal(err)
-	}
-	emit(inner, "done")
-	emit(mtel.WithEmitter(outer, app), "restored")
+	mtel.Event(inner, "start", nil)
+	mtel.Event(mtel.WithEmitter(inner, audit), "nested", nil)
+	app.Event(inner, "explicit", nil)
+	mtel.Event(inner, "done", nil)
+	mtel.Event(mtel.WithEmitter(outer, app), "restored", nil)
 	if got := mtel.Propagation().Inject(inner, nil); got != "file_id=F42" {
 		t.Fatalf("unexpected baggage: %s", got)
 	}
@@ -86,9 +79,7 @@ func TestEnvelopeFieldOrder(t *testing.T) {
 	var buf bytes.Buffer
 	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.JSON(&buf))
 	ctx := mtel.With(t.Context(), "order_id", "ord_42")
-	if err := app.Event(ctx, "order.created", mtel.Fields{"items": 3}); err != nil {
-		t.Fatal(err)
-	}
+	app.Event(ctx, "order.created", mtel.Fields{"items": 3})
 	dec := json.NewDecoder(&buf)
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		t.Fatalf("expected object start, got %v, %v", tok, err)

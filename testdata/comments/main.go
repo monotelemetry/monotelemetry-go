@@ -29,9 +29,7 @@ func main() {
 	comments := mtel.New(mtel.Fields{"service": "comments"}, sink)
 	notifications := mtel.New(mtel.Fields{"service": "notifications"}, sink)
 	send := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := notifications.Event(r.Context(), "notification.sent", mtel.Fields{"recipient_id": "U2"}); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		notifications.Event(r.Context(), "notification.sent", mtel.Fields{"recipient_id": "U2"})
 	})
 	server := httptest.NewServer(mtelhttp.Handler(send))
 	defer server.Close()
@@ -39,9 +37,7 @@ func main() {
 	ctx := mtel.With(context.Background(), "user_id", "U7")
 	ctx = mtel.With(ctx, "post_id", "P42")
 	ctx = mtel.With(ctx, "comment_id", "C9")
-	if err := comments.Event(ctx, "comment.posted", mtel.Fields{"characters": 128, "mentions": 2}); err != nil {
-		log.Fatal(err)
-	}
+	comments.Event(ctx, "comment.posted", mtel.Fields{"characters": 128, "mentions": 2})
 	client := http.Client{Transport: mtelhttp.Transport(nil)}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, nil)
 	if err != nil {
