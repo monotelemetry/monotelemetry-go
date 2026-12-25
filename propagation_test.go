@@ -23,11 +23,14 @@ func TestTraceRelay(t *testing.T) {
 	incoming := httptest.NewRequest("GET", "/internal", nil)
 	incoming.Header.Set("Traceparent", parent)
 	incoming.Header.Set("Tracestate", state)
-	incoming.Header.Set("Baggage", "post_id=P42,trace_id=fake,traceparent=fake,tracestate=fake,user_id=U8")
+	incoming.Header.Set("Baggage", "post_id=P42;origin=edge;flag,trace_id=fake,traceparent=fake,tracestate=fake,user_id=U8;remote")
 	incoming = incoming.WithContext(mtel.With(incoming.Context(), "user_id", "U7"))
 	mtelhttp.Handler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		ctx := mtelgrpc.NewClientHandler().TagRPC(r.Context(), nil)
 		md, _ := metadata.FromOutgoingContext(ctx)
+		if got := md.Get("baggage"); len(got) != 1 || got[0] != "post_id=P42;origin=edge;flag,user_id=U7" {
+			t.Fatalf("baggage: %q", got)
+		}
 		if got := md.Get("traceparent"); len(got) != 1 || got[0] != parent {
 			t.Fatalf("parent: %q", got)
 		}
@@ -183,5 +186,57 @@ func TestRedirectChain(t *testing.T) {
 	res.Body.Close()
 	if res.Request.URL.Path != "/back" {
 		t.Fatal(res.Request.URL)
+	}
+}
+
+func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
+	p := mtel.Propagation().WithTraceContext(false)
+	const header = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b"
+	ctx := p.Extract(t.Context(), []string{header})
+	var received mtel.Record
+	emitter := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+		received = r
+		return nil
+	}))
+	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(received.Context, map[string]string{"post_id": "P42", "user_id": "U7"}) {
+		t.Fatalf("wire metadata in the record: %v", received.Context)
+	}
+	for _, value := range []string{"P42", "P43"} {
+		child := mtel.With(ctx, "post_id", value)
+		if got := p.Inject(child, nil); got != "post_id="+value+",user_id=U7;vendor=a=b" {
+			t.Fatalf("override: %s", got)
+		}
+	}
+	nested := p.Extract(ctx, []string{"post_id=P9;other,extra=1;flag"})
+	if got := p.Inject(nested, nil); got != "extra=1;flag,"+header {
+		t.Fatal(got)
+	}
+	if got := p.Inject(ctx, []string{"post_id=explicit;manual"}); got != "user_id=U7;vendor=a=b" {
+		t.Fatal(got)
+	}
+	if got := p.Inject(ctx, nil); got != header {
+		t.Fatalf("parent mutated: %s", got)
+	}
+}
+
+func TestBaggagePropertyValidationAndBudget(t *testing.T) {
+	p := mtel.Propagation()
+	ctx := p.Extract(t.Context(), []string{"a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue", "a=2,b=3;"})
+	if got := p.Inject(ctx, nil); got != "a=2,b=2;flag;k=v" {
+		t.Fatal(got)
+	}
+	raw := "a=1;v=" + strings.Repeat("x", 8192-6)
+	ctx = p.Extract(t.Context(), []string{raw})
+	if got := p.Inject(ctx, nil); got != raw {
+		t.Fatal("missing exact-limit baggage")
+	}
+	if got := p.Inject(ctx, []string{"b=2"}); got != "" {
+		t.Fatal("exceeded budget")
+	}
+	if got := p.Inject(p.Extract(t.Context(), []string{raw + "x"}), nil); got != "" {
+		t.Fatal("accepted oversized baggage")
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"go.opentelemetry.io/otel/trace"
+	"github.com/monotelemetry/monotelemetry-go/internal/otelcompat"
 )
 
 type remoteTrace struct {
@@ -17,6 +17,9 @@ type remoteTrace struct {
 type remoteTraceKey struct{}
 
 var parentFormat = regexp.MustCompile(`^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}(-[!-~]+)?$`)
+
+var stateKey = regexp.MustCompile(`^([a-z][a-z0-9_*/-]{0,255}|[a-z0-9][a-z0-9_*/-]{0,240}@[a-z][a-z0-9_*/-]{0,13})$`)
+var stateValue = regexp.MustCompile(`^[\x20-\x7e]{1,256}$`)
 
 func Propagation() Propagator {
 	return Propagator{}
@@ -45,16 +48,22 @@ func parseTrace(parents, states []string) remoteTrace {
 	if len(state) > maxBytes {
 		return incoming
 	}
-	var parts []string
+	seen := make(map[string]bool)
 	for member := range strings.SplitSeq(state, ",") {
-		if part := strings.Trim(member, " \t"); part != "" {
-			if len(parts) >= 32 {
-				return incoming
-			}
-			parts = append(parts, part)
+		part := strings.Trim(member, " \t")
+		if part == "" {
+			continue
 		}
+		key, value, ok := strings.Cut(part, "=")
+		if !ok || len(seen) == 32 || seen[key] || !stateKey.MatchString(key) {
+			return incoming
+		}
+		if !stateValue.MatchString(value) || strings.Contains(value, "=") {
+			return incoming
+		}
+		seen[key] = true
 	}
-	if ts, err := trace.ParseTraceState(strings.Join(parts, ",")); err == nil && ts.Len() > 0 {
+	if len(seen) != 0 {
 		incoming.state = state
 	}
 	return incoming
@@ -72,7 +81,7 @@ func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) 
 }
 
 func (p Propagator) InjectTrace(ctx context.Context) (parent, state string) {
-	if p.noTrace || trace.SpanContextFromContext(ctx).IsValid() {
+	if p.noTrace || otelcompat.HasActiveSpan(ctx) {
 		return "", ""
 	}
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
@@ -87,13 +96,13 @@ func (s traceIDSink) Emit(ctx context.Context, record Record) error {
 	if _, exists := record.Context["trace_id"]; exists {
 		return s.Sink.Emit(ctx, record)
 	}
-	var id string
-	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-		id = sc.TraceID().String()
-	} else if remote, ok := ctx.Value(remoteTraceKey{}).(remoteTrace); ok && remote.parent != "" {
+	id := otelcompat.ActiveTraceID(ctx)
+	if id == "" {
+		remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
+		if remote.parent == "" {
+			return s.Sink.Emit(ctx, record)
+		}
 		id = remote.parent[3:35]
-	} else {
-		return s.Sink.Emit(ctx, record)
 	}
 	fields := make(map[string]string, len(record.Context)+1)
 	maps.Copy(fields, record.Context)

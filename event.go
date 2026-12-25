@@ -81,22 +81,32 @@ func EmitterFromContext(ctx context.Context) *Emitter {
 
 type fieldsKey = bridge.FieldsKey
 
-func fields(ctx context.Context) map[string]string {
-	f, _ := ctx.Value(fieldsKey{}).(map[string]string)
-	return f
+type bindings struct {
+	values   map[string]string
+	metadata map[string]string
+}
+
+func fields(ctx context.Context) bindings {
+	b, _ := ctx.Value(fieldsKey{}).(bindings)
+	return b
 }
 
 func With(ctx context.Context, key, value string) context.Context {
-	m := maps.Clone(fields(ctx))
-	if m == nil {
-		m = make(map[string]string, 1)
+	b := fields(ctx)
+	b.values = maps.Clone(b.values)
+	if b.values == nil {
+		b.values = make(map[string]string, 1)
 	}
-	m[key] = value
-	return context.WithValue(ctx, fieldsKey{}, m)
+	b.values[key] = value
+	if _, ok := b.metadata[key]; ok {
+		b.metadata = maps.Clone(b.metadata)
+		delete(b.metadata, key)
+	}
+	return context.WithValue(ctx, fieldsKey{}, b)
 }
 
 func Get(ctx context.Context, key string) (string, bool) {
-	v, ok := fields(ctx)[key]
+	v, ok := fields(ctx).values[key]
 	return v, ok
 }
 
@@ -150,7 +160,7 @@ func (e *Emitter) capture(ctx context.Context, r Record) error {
 	maps.Copy(source, e.source)
 	maps.Copy(source, r.Source)
 	r.Source = source
-	meta := fields(ctx)
+	meta := fields(ctx).values
 	inherited := make(map[string]string, len(meta)+len(r.Context))
 	maps.Copy(inherited, meta)
 	maps.Copy(inherited, r.Context)

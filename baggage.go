@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -20,18 +21,54 @@ type Propagator struct {
 	noTrace bool
 }
 
+var token = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$")
+
 func validKey(key string) bool {
 	switch key {
 	case "", "trace_id", "span_id", "trace_flags", "traceId", "spanId", "traceFlags":
 		return false
 	}
-	return !strings.EqualFold(key, "traceparent") && !strings.EqualFold(key, "tracestate") && strings.IndexFunc(key, func(r rune) bool {
-		return r <= 32 || r >= 127 || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r)
-	}) < 0
+	return !strings.EqualFold(key, "traceparent") && !strings.EqualFold(key, "tracestate") && token.MatchString(key)
+}
+
+func validValue(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 33 || c > 126 || c == '"' || c == '\\' || c == ',' || c == ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func properties(raw string) (string, bool) {
+	var result strings.Builder
+	for part := range strings.SplitSeq(raw, ";") {
+		key, value, hasValue := strings.Cut(part, "=")
+		key = strings.Trim(key, " \t")
+		if !token.MatchString(key) {
+			return "", false
+		}
+		result.WriteByte(';')
+		result.WriteString(key)
+		if hasValue {
+			value = strings.Trim(value, " \t")
+			if !validValue(value) {
+				return "", false
+			}
+			if _, err := url.PathUnescape(value); err != nil {
+				return "", false
+			}
+			result.WriteByte('=')
+			result.WriteString(value)
+		}
+	}
+	return result.String(), true
 }
 
 func (p Propagator) Inject(ctx context.Context, existing []string) string {
-	values := fields(ctx)
+	current := fields(ctx)
+	values := current.values
 	if len(values) == 0 {
 		return ""
 	}
@@ -61,7 +98,7 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 			continue
 		}
 		v = strings.ReplaceAll(url.PathEscape(v), "=", "%3D")
-		member := k + "=" + v
+		member := k + "=" + v + current.metadata[k]
 		if len(member)+size > maxBytes {
 			continue
 		}
@@ -84,7 +121,7 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 	}
 	size, n := 0, 0
 	local := fields(ctx)
-	var incoming map[string]string
+	var incoming bindings
 	for _, line := range headers {
 		size += len(line) + 1
 		if size > maxBytes+1 {
@@ -95,16 +132,27 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 			if n > maxMembers {
 				return ctx
 			}
-			pair, _, _ := strings.Cut(member, ";")
+			pair, raw, hasProperties := strings.Cut(member, ";")
 			key, value, ok := strings.Cut(pair, "=")
 			key = strings.Trim(key, " \t")
 			if !ok || !validKey(key) {
 				continue
 			}
-			if _, ok := local[key]; ok {
+			if _, ok := local.values[key]; ok {
 				continue
 			}
-			decoded, err := url.PathUnescape(strings.Trim(value, " \t"))
+			value = strings.Trim(value, " \t")
+			if !validValue(value) {
+				continue
+			}
+			var suffix string
+			if hasProperties {
+				suffix, ok = properties(raw)
+				if !ok {
+					continue
+				}
+			}
+			decoded, err := url.PathUnescape(value)
 			if err != nil {
 				continue
 			}
@@ -114,14 +162,23 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 					continue
 				}
 			}
-			if incoming == nil {
-				incoming = make(map[string]string, len(local)+1)
-				maps.Copy(incoming, local)
+			if incoming.values == nil {
+				incoming.values = make(map[string]string, len(local.values)+1)
+				maps.Copy(incoming.values, local.values)
+				incoming.metadata = maps.Clone(local.metadata)
 			}
-			incoming[key] = decoded
+			incoming.values[key] = decoded
+			if suffix == "" {
+				delete(incoming.metadata, key)
+				continue
+			}
+			if incoming.metadata == nil {
+				incoming.metadata = make(map[string]string)
+			}
+			incoming.metadata[key] = suffix
 		}
 	}
-	if incoming == nil {
+	if incoming.values == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, fieldsKey{}, incoming)
