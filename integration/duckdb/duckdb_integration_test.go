@@ -25,7 +25,7 @@ func TestDuckDBBatch(t *testing.T) {
 	}
 	ctx := mtel.With(t.Context(), "user_id", "U7")
 	defer sink.Shutdown(ctx)
-	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink.Emit)
+	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink)
 	if err := emitter.Event(ctx, "comment.posted", nil); err != nil {
 		t.Fatal(err)
 	}

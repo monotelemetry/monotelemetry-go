@@ -1,7 +1,9 @@
 package mtel_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"strings"
@@ -16,11 +18,9 @@ import (
 )
 
 func TestScopedEmitter(t *testing.T) {
-	defer mtel.SetDefault(mtel.Default())
-	mtel.SetDefault(nil)
 	var got []string
 	newEmitter := func(service string) *mtel.Emitter {
-		return mtel.New(mtel.Fields{"service": service}, func(ctx context.Context, r mtel.Record) error {
+		return mtel.New(mtel.Fields{"service": service}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
 			if r.Source["service"] != service || r.Context["file_id"] != "F42" || len(r.Context) != 1 {
 				t.Fatalf("unexpected record: %+v", r)
 			}
@@ -29,7 +29,7 @@ func TestScopedEmitter(t *testing.T) {
 			}
 			got = append(got, service+"."+r.Name)
 			return mtel.Event(ctx, "recursive", nil)
-		})
+		}))
 	}
 	app, worker, audit := newEmitter("app"), newEmitter("worker"), newEmitter("audit")
 	outer := mtel.With(t.Context(), "file_id", "F42")
@@ -41,17 +41,16 @@ func TestScopedEmitter(t *testing.T) {
 		}
 	}
 	emit(inner, "start")
-	mtel.SetDefault(app)
 	emit(mtel.WithEmitter(inner, audit), "nested")
 	if err := app.Event(inner, "explicit", nil); err != nil {
 		t.Fatal(err)
 	}
 	emit(inner, "done")
-	emit(outer, "default")
-	if got := mtel.Baggage("file_id", "emitter").Inject(inner, nil); got != "file_id=F42" {
+	emit(mtel.WithEmitter(outer, app), "restored")
+	if got := mtel.Propagation().Inject(inner, nil); got != "file_id=F42" {
 		t.Fatalf("unexpected baggage: %s", got)
 	}
-	want := []string{"worker.start", "audit.nested", "app.explicit", "worker.done", "app.default"}
+	want := []string{"worker.start", "audit.nested", "app.explicit", "worker.done", "app.restored"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -63,8 +62,8 @@ func TestScopedAdapterEmitters(t *testing.T) {
 		got = append(got, r.Source["service"].(string)+"."+r.Name)
 		return nil
 	}
-	app := mtel.New(mtel.Fields{"service": "app"}, sink)
-	worker := mtel.New(mtel.Fields{"service": "worker"}, sink)
+	app := mtel.New(mtel.Fields{"service": "app"}, mtel.SinkFunc(sink))
+	worker := mtel.New(mtel.Fields{"service": "worker"}, mtel.SinkFunc(sink))
 	ctx := mtel.WithEmitter(t.Context(), worker)
 	slog.New(mtelslog.New(nil)).InfoContext(ctx, "hello")
 	slog.New(mtelslog.New(app)).InfoContext(ctx, "hello")
@@ -73,9 +72,41 @@ func TestScopedAdapterEmitters(t *testing.T) {
 	defer provider.Shutdown(t.Context())
 	_, span := provider.Tracer("files").Start(ctx, "index")
 	span.AddEvent("indexed")
+	if err := provider.ForceFlush(t.Context()); err != nil || len(got) != 3 {
+		t.Fatalf("open span leaked events: %v, %v", got, err)
+	}
 	span.End()
 	want := []string{"worker.log", "app.log", "worker.log", "worker.span.started", "worker.indexed", "worker.span.ended"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestEnvelopeFieldOrder(t *testing.T) {
+	var buf bytes.Buffer
+	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.JSON(&buf))
+	ctx := mtel.With(t.Context(), "order_id", "ord_42")
+	if err := app.Event(ctx, "order.created", mtel.Fields{"items": 3}); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&buf)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("expected object start, got %v, %v", tok, err)
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, tok.(string))
+		var discard any
+		if err := dec.Decode(&discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"time", "name", "body", "source", "context"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("got envelope key order %v, want %v", keys, want)
 	}
 }

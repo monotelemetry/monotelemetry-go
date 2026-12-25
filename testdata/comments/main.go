@@ -10,27 +10,30 @@ import (
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
 	"github.com/monotelemetry/monotelemetry-go/otlp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 )
 
 func main() {
-	sink := mtel.JSON(os.Stdout)
-	if endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); endpoint != "" {
-		var err error
-		sink, err = otlp.HTTP(endpoint)
+	var sink mtel.Sink = mtel.JSON(os.Stdout)
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
+		exporter, err := otlploghttp.New(context.Background())
 		if err != nil {
 			log.Fatal(err)
 		}
+		processor := sdklog.NewBatchProcessor(exporter)
+		defer processor.Shutdown(context.Background())
+		sink = otlp.FromProcessor(processor)
 	}
 
 	comments := mtel.New(mtel.Fields{"service": "comments"}, sink)
 	notifications := mtel.New(mtel.Fields{"service": "notifications"}, sink)
-	p := mtel.Baggage("user_id", "post_id", "comment_id")
 	send := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := notifications.Event(r.Context(), "notification.sent", mtel.Fields{"recipient_id": "U2"}); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	})
-	server := httptest.NewServer(mtelhttp.Handler(send, p))
+	server := httptest.NewServer(mtelhttp.Handler(send))
 	defer server.Close()
 
 	ctx := mtel.With(context.Background(), "user_id", "U7")
@@ -39,7 +42,7 @@ func main() {
 	if err := comments.Event(ctx, "comment.posted", mtel.Fields{"characters": 128, "mentions": 2}); err != nil {
 		log.Fatal(err)
 	}
-	client := http.Client{Transport: mtelhttp.Transport(nil, p)}
+	client := http.Client{Transport: mtelhttp.Transport(nil)}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, nil)
 	if err != nil {
 		log.Fatal(err)

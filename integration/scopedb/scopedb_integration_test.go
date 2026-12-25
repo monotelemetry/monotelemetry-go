@@ -82,9 +82,9 @@ func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr.emitter = mtel.New(nil, func(context.Context, mtel.Record) error {
+	tr.emitter = mtel.New(nil, mtel.SinkFunc(func(context.Context, mtel.Record) error {
 		return errors.New("recursive export")
-	})
+	}))
 	t.Cleanup(func() { _ = sink.Shutdown(context.Background()) })
 	return sink
 }
@@ -97,7 +97,7 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"num_rows_inserted":%d}`, len(rows))
 	})
-	emitter := mtel.New(nil, sink.Emit)
+	emitter := mtel.New(nil, mtel.TraceIdSink(sink))
 	span := trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2},
 	})
@@ -112,8 +112,8 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 	}
 	close(received)
 	for _, want := range []map[string]string{
-		{"trace_id": span.TraceID().String(), "span_id": span.SpanID().String()},
-		{"trace_id": "own", "span_id": span.SpanID().String()},
+		{"trace_id": span.TraceID().String()},
+		{"trace_id": "own"},
 		{},
 	} {
 		if got := (<-received).Context; !reflect.DeepEqual(got, want) {
@@ -128,7 +128,7 @@ func TestAppend(t *testing.T) {
 		batches <- rows
 		fmt.Fprintf(w, `{"num_rows_inserted":%d}`, len(rows))
 	})
-	emitter := mtel.New(mtel.Fields{"service": "comments"}, sink.Emit)
+	emitter := mtel.New(mtel.Fields{"service": "comments"}, sink)
 	ctx, cancel := context.WithCancel(mtel.With(t.Context(), "post_id", "P1"))
 	defer cancel()
 	stamp := time.Date(2026, 12, 1, 15, 0, 0, 123456789, time.FixedZone("local", 8*3600))
@@ -195,7 +195,7 @@ func TestFailedAppend(t *testing.T) {
 			fmt.Fprint(w, `{"num_rows_inserted":0}`)
 		}
 	})
-	e := mtel.New(nil, sink.Emit)
+	e := mtel.New(nil, sink)
 	ctx := t.Context()
 	if err := e.Event(ctx, "missing", nil); err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestSlowAppend(t *testing.T) {
 	defer unblock()
 	var delivered atomic.Int64
 	sink := receiver(t, func(w http.ResponseWriter, rows []mtel.Record) {
-		if len(rows) > 128 {
+		if len(rows) > 256 {
 			t.Errorf("oversized batch of %d rows", len(rows))
 		}
 		if delivered.Add(int64(len(rows))) == 1 {
@@ -252,7 +252,7 @@ func TestSlowAppend(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"num_rows_inserted":%d}`, len(rows))
 	})
-	e := mtel.New(nil, sink.Emit)
+	e := mtel.New(nil, sink)
 	ctx := t.Context()
 	if err := e.Event(ctx, "slow", nil); err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestSlowAppend(t *testing.T) {
 	var producers sync.WaitGroup
 	for range 8 {
 		producers.Go(func() {
-			for range 256 {
+			for range 512 {
 				if e.Event(ctx, "queued", nil) == nil {
 					accepted.Add(1)
 				}
@@ -274,7 +274,7 @@ func TestSlowAppend(t *testing.T) {
 		})
 	}
 	producers.Wait()
-	if accepted.Load() != 1024 {
+	if accepted.Load() != 2048 {
 		t.Fatalf("accepted %d events into a blocked queue", accepted.Load())
 	}
 	wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)

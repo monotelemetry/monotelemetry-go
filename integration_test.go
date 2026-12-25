@@ -21,6 +21,9 @@ import (
 	"github.com/monotelemetry/monotelemetry-go/mtelgrpc"
 	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
 	"github.com/monotelemetry/monotelemetry-go/otlp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/trace"
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
@@ -58,7 +61,7 @@ func (s monitor) Watch(r *pb.HealthCheckRequest, stream pb.Health_WatchServer) e
 
 func TestHTTPToGRPCToCollector(t *testing.T) {
 	const clients = 12
-	const note = "中文, = 50%"
+	const note = "lang=中文, 50%"
 	received := make(chan *collector.ExportLogsServiceRequest, clients*2)
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/v1/logs" || r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-protobuf" || r.Header.Get("Baggage") != "" {
@@ -78,14 +81,9 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		w.Header().Set("Content-Type", "application/x-protobuf")
 	}))
 	defer receiver.Close()
-	headers := http.Header{"X-Tenant": {"app"}}
-	sink, err := otlp.HTTP(receiver.URL, otlp.WithTransport(receiver.Client().Transport), otlp.WithHeaders(headers))
-	if err != nil {
-		t.Fatal(err)
-	}
-	headers.Set("X-Tenant", "changed")
+	sink := httpSink(t, receiver.URL, otlploghttp.WithHTTPClient(receiver.Client()), otlploghttp.WithHeaders(map[string]string{"X-Tenant": "app"}))
 	service := mtel.New(mtel.Fields{"service": "monitor", "env": "test", "priority": "node"}, sink)
-	p := mtel.Baggage("request_id", "note", "priority")
+	p := mtel.Propagation()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +99,10 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	defer conn.Close()
 	probe := pb.NewHealthClient(conn)
 	gateway := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := mtel.With(r.Context(), "local", "private")
+		if baggage := strings.Join(r.Header.Values("Baggage"), ","); !strings.Contains(baggage, "note=lang%3D") {
+			t.Errorf("unescaped equals sign in baggage: %s", baggage)
+		}
+		ctx := mtel.With(r.Context(), "region", "east")
 		req := &pb.HealthCheckRequest{Service: r.URL.Path[1:]}
 		if _, err := probe.Check(ctx, req); err != nil {
 			t.Error(err)
@@ -117,9 +118,9 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		}
 	}), p))
 	defer gateway.Close()
-	client := &http.Client{Transport: mtelhttp.Transport(nil, mtel.Baggage("request_id", "note", "priority", "private")), Timeout: 10 * time.Second}
+	client := &http.Client{Transport: mtelhttp.Transport(nil, mtel.Propagation()), Timeout: 10 * time.Second}
 	ctx := mtel.With(t.Context(), "note", note)
-	ctx = mtel.With(ctx, "private", "local-only")
+	ctx = mtel.With(ctx, "tenant_id", "T42")
 	var wg sync.WaitGroup
 	for i := range clients {
 		wg.Go(func() {
@@ -162,7 +163,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		if len(attrs) != 6 || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
-		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["local"] != nil || inherited["private"] != nil {
+		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["region"].GetStringValue() != "east" || inherited["tenant_id"].GetStringValue() != "T42" {
 			t.Fatal(log)
 		}
 		if source["priority"].GetStringValue() != "node" || inherited["priority"].GetStringValue() != "normal" || source["service"] != nil || source["location"] != nil || source["env"] != nil {
@@ -182,11 +183,10 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 
 func TestHTTPRedirectsAndJSON(t *testing.T) {
 	var out bytes.Buffer
-	mtel.SetDefault(mtel.New(mtel.Fields{"service": "receiver"}, mtel.JSON(&out)))
-	defer mtel.SetDefault(nil)
-	p := mtel.Baggage("user_id")
+	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.JSON(&out))
+	p := mtel.Propagation()
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := mtel.Event(r.Context(), "request.received", nil); err != nil {
+		if err := receiver.Event(r.Context(), "request.received", nil); err != nil {
 			t.Error(err)
 		}
 	}), p))
@@ -211,12 +211,11 @@ func TestHTTPRedirectsAndJSON(t *testing.T) {
 		}
 		res.Body.Close()
 	}
-	sink, err := otlp.HTTP(redirect.URL)
-	if err != nil {
+	sink := httpSink(t, redirect.URL, otlploghttp.WithHTTPClient(&http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}))
+	if err := mtel.New(nil, sink).Event(ctx, "private.event", nil); err != nil {
 		t.Fatal(err)
-	}
-	if err := mtel.New(nil, sink).Event(ctx, "private.event", nil); err == nil || !strings.Contains(err.Error(), "307") {
-		t.Fatalf("unexpected redirect: %v", err)
 	}
 	d := json.NewDecoder(&out)
 	for _, id := range []string{"U7", "", "explicit", ""} {
@@ -283,7 +282,7 @@ func TestGRPCCollector(t *testing.T) {
 	}))
 	go server.Serve(listener)
 	defer server.Stop()
-	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler(mtel.Baggage("user_id"))))
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler(mtel.Propagation())))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +294,19 @@ func TestGRPCCollector(t *testing.T) {
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "client-test")
 	valid := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: flags}))
 	invalid := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, TraceFlags: flags}))
-	batch := otlp.BatchGRPC(conn)
-	for _, sink := range []mtel.Sink{otlp.GRPC(conn), batch.Emit} {
+	for _, batch := range []bool{false, true} {
+		exporter, err := otlploggrpc.New(t.Context(), otlploggrpc.WithGRPCConn(conn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var processor sdklog.Processor
+		if batch {
+			processor = sdklog.NewBatchProcessor(exporter)
+		} else {
+			processor = sdklog.NewSimpleProcessor(exporter)
+		}
+		provider := sdklog.NewLoggerProvider(sdklog.WithProcessor(processor))
+		sink := otlp.New(provider)
 		emitter := mtel.New(mtel.Fields{"service": "frontend"}, sink)
 		if err := emitter.Event(valid, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
 			t.Fatal(err)
@@ -307,15 +317,12 @@ func TestGRPCCollector(t *testing.T) {
 		if err := emitter.Event(invalid, "cart.closed", nil); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := mtel.New(nil, otlp.GRPC(conn)).Event(ctx, "unsupported.event", nil); err == nil || !strings.Contains(err.Error(), "record rejected") {
-		t.Fatalf("missing rejection: %v", err)
-	}
-	if err := mtel.New(nil, batch.Emit).Event(ctx, "unsupported.event", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := batch.Shutdown(t.Context()); err == nil || !strings.Contains(err.Error(), "record rejected") {
-		t.Fatalf("missing batch rejection: %v", err)
+		if err := emitter.Event(ctx, "unsupported.event", nil); err != nil {
+			t.Fatalf("collector feedback reached the call site: %v", err)
+		}
+		if err := provider.Shutdown(t.Context()); err != nil && !strings.Contains(err.Error(), "record rejected") {
+			t.Fatal(err)
+		}
 	}
 	if got := received.Load(); got != 8 {
 		t.Fatalf("got %d records", got)
@@ -329,7 +336,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	var mu sync.Mutex
 	var sizes []int
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/prefix/v1/logs" || r.URL.Query().Get("env") != "test" {
+		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/prefix/v1/logs" {
 			t.Error(r.URL, r.Header)
 		}
 		data, err := io.ReadAll(r.Body)
@@ -354,9 +361,6 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 						}
 					}
 					body := values(attrs["body"].GetKvlistValue().GetValues())
-					if log.EventName == "flag.evaluated" && body["index"].GetIntValue() < 3072 {
-						t.Error("retained an older event instead of the latest 1024")
-					}
 					if log.EventName == "flag.evaluated" && body["tags"].GetArrayValue().Values[0].GetStringValue() != "original" {
 						t.Error("exported a later mutation")
 					}
@@ -372,11 +376,10 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	defer receiver.Close()
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
-	batch, err := otlp.BatchHTTP(receiver.URL+"/prefix?env=test", otlp.WithHeaders(http.Header{"X-Tenant": {"app"}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := mtel.New(mtel.Fields{"service": "flags"}, batch.Emit)
+	exporter := httpExporter(t, receiver.URL+"/prefix", otlploghttp.WithHeaders(map[string]string{"X-Tenant": "app"}))
+	processor := sdklog.NewBatchProcessor(exporter, sdklog.WithMaxQueueSize(2048), sdklog.WithExportMaxBatchSize(512), sdklog.WithExportInterval(time.Second))
+	provider := sdklog.NewLoggerProvider(sdklog.WithProcessor(processor))
+	service := mtel.New(mtel.Fields{"service": "flags"}, otlp.New(provider))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if err := service.Event(ctx, "flags.loaded", nil); err != nil {
@@ -387,7 +390,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	for i := range 4096 {
+	for i := range 1536 {
 		tags := []string{"original"}
 		err := service.Event(ctx, "flag.evaluated", mtel.Fields{"tags": tags, "index": i})
 		tags[0] = "modified"
@@ -396,11 +399,8 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 		}
 	}
 	resume()
-	if err := batch.Shutdown(ctx); err != nil {
+	if err := provider.Shutdown(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if err := service.Event(ctx, "after.shutdown", nil); err == nil {
-		t.Fatal("accepted after shutdown")
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -408,7 +408,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	for _, n := range sizes {
 		received += n
 	}
-	if received != 1025 || len(sizes) >= received {
+	if received != 1537 || len(sizes) >= received {
 		t.Fatalf("got %d records in batches %v", received, sizes)
 	}
 }

@@ -50,17 +50,32 @@ type stream struct {
 	processor sdklog.Processor
 	mu        sync.Mutex
 	resource  *resource.Resource
-	provider  *sdklog.LoggerProvider
+	provider  log.LoggerProvider
+}
+
+func New(provider log.LoggerProvider) mtel.Sink {
+	s := &stream{provider: provider}
+	return mtel.SinkFunc(s.emit)
+}
+
+func FromProcessor(processor sdklog.Processor) mtel.Sink {
+	s := &stream{processor: processor}
+	return mtel.SinkFunc(s.emit)
 }
 
 func (s *stream) logger(res *resource.Resource, scope string, span bridge.Span) log.Logger {
-	s.mu.Lock()
-	if s.provider == nil || s.resource.SchemaURL() != res.SchemaURL() || !s.resource.Equal(res) {
-		s.resource = res
-		s.provider = sdklog.NewLoggerProvider(sdklog.WithResource(res), sdklog.WithProcessor(s.processor), sdklog.WithAttributeCountLimit(-1))
+	var provider log.LoggerProvider
+	if s.processor == nil {
+		provider = s.provider
+	} else {
+		s.mu.Lock()
+		if s.provider == nil || s.resource.SchemaURL() != res.SchemaURL() || !s.resource.Equal(res) {
+			s.resource = res
+			s.provider = sdklog.NewLoggerProvider(sdklog.WithResource(res), sdklog.WithProcessor(s.processor), sdklog.WithAttributeCountLimit(-1))
+		}
+		provider = s.provider
+		s.mu.Unlock()
 	}
-	provider := s.provider
-	s.mu.Unlock()
 	return provider.Logger(scope, log.WithInstrumentationVersion(span.Version), log.WithSchemaURL(span.ScopeSchema), log.WithInstrumentationAttributes(attributes(span.ScopeAttributes)...))
 }
 
@@ -164,7 +179,11 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 	if err != nil {
 		return err
 	}
-	source := resourceFields(local, span.Resource)
+	var res *resource.Resource
+	if s.processor != nil {
+		source := resourceFields(local, span.Resource)
+		res = resource.NewWithAttributes(span.ResourceSchema, attributes(source)...)
+	}
 	var body map[string]any
 	if isSpan {
 		body = maps.Clone(map[string]any(r.Body))
@@ -183,8 +202,6 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 		if fields["span_id"] == sc.SpanID().String() {
 			delete(fields, "span_id")
 		}
-	} else {
-		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContext{})
 	}
 	attrs := map[string]any{
 		"body":    body,
@@ -268,10 +285,13 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 		}
 	}
 	record.AddAttributes(attributes(attrs)...)
-	res := resource.NewWithAttributes(span.ResourceSchema, attributes(source)...)
 	logger := s.logger(res, scope, span)
-	logger.Emit(context.WithValue(ctx, resultKey{}, &err), record)
-	return err
+	ctx = context.WithValue(context.Background(), bridge.Suppress{}, true)
+	if sc.IsValid() {
+		ctx = trace.ContextWithSpanContext(ctx, sc)
+	}
+	logger.Emit(ctx, record)
+	return nil
 }
 
 func attributes[T any](m map[string]T) []attribute.KeyValue {

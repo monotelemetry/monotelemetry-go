@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
+	github.com/jackc/pgx/v5 v5.10.0
 	github.com/monotelemetry/monotelemetry-go v0.0.0
 	github.com/scopedb/goscopedb v0.12.0
 	github.com/snowflakedb/gosnowflake/v2 v2.4.1
@@ -54,6 +55,9 @@ require (
 	github.com/google/flatbuffers v25.12.19+incompatible // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gsterjov/go-libsecret v0.0.0-20161001094733-a6f4afe4910c // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/mtibben/percent v0.2.1 // indirect

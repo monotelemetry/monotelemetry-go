@@ -65,9 +65,9 @@ func TestSnowflakeBatch(t *testing.T) {
 				io.WriteString(w, `{"success":true}`)
 				return
 			}
-			if !strings.HasPrefix(q.SQLText, "INSERT INTO IDENTIFIER(?) (time, name, source, context, body)") ||
+			if !strings.HasPrefix(q.SQLText, "INSERT INTO IDENTIFIER(?) (time, name, body, source, context)") ||
 				!strings.Contains(q.SQLText, "TO_TIMESTAMP_NTZ(") ||
-				!strings.Contains(q.SQLText, "value:name::string, value:source, value:context, value:body") ||
+				!strings.Contains(q.SQLText, "value:name::string, value:body, value:source, value:context") ||
 				!strings.Contains(q.SQLText, "FLATTEN(INPUT => PARSE_JSON(?))") || strings.Contains(q.SQLText, "posted") {
 				t.Errorf("unexpected SQL: %s", q.SQLText)
 			}

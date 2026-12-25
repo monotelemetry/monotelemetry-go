@@ -19,6 +19,11 @@ type spanKey struct {
 	spanID  trace.SpanID
 }
 
+type started struct {
+	ctx    context.Context
+	record mtel.Record
+}
+
 type processor struct {
 	emitter *mtel.Emitter
 	active  sync.Map
@@ -55,13 +60,13 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 		ScopeAttributes: attributes(scope.Attributes.ToSlice()),
 		Resource:        attributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
 	})
-	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, ctx)
 	attrs := s.Attributes()
 	body := spanFields(s)
 	if len(attrs) > 0 {
 		body["attributes"] = attributes(attrs)
 	}
-	p.emit(ctx, mtel.Record{Time: s.StartTime(), Name: "span.started", Body: body, Source: source(s, attrs)})
+	record := mtel.Record{Time: s.StartTime(), Name: "span.started", Body: body, Source: source(s, attrs)}
+	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, started{ctx, record})
 }
 
 func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
@@ -70,7 +75,9 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	if !ok {
 		return
 	}
-	ctx := stored.(context.Context)
+	start := stored.(started)
+	ctx := start.ctx
+	p.emit(ctx, start.record)
 	native := ctx.Value(bridge.SpanKey{}).(bridge.Span)
 	native.Event = true
 	for _, event := range s.Events() {
@@ -117,12 +124,18 @@ func spanFields(s sdktrace.ReadOnlySpan) mtel.Fields {
 	traceDetails(body, s.SpanContext())
 	if parent := s.Parent(); parent.IsValid() {
 		body["parent_span_id"] = parent.SpanID().String()
+		if parent.IsRemote() {
+			body["parent_span_is_remote"] = true
+		}
 	}
 	return body
 }
 
 func traceDetails(body mtel.Fields, sc trace.SpanContext) {
 	body["trace_flags"] = int(sc.TraceFlags())
+	if sc.IsRemote() {
+		body["is_remote"] = true
+	}
 	if state := sc.TraceState().String(); state != "" {
 		body["trace_state"] = state
 	}

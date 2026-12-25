@@ -18,9 +18,9 @@ func New(conn *sql.DB, table string) (*Sink, error) {
 		return nil, errors.New("snowflake: invalid table name")
 	}
 	table = `"` + strings.ReplaceAll(strings.ToUpper(table), ".", `"."`) + `"`
-	const insert = `INSERT INTO IDENTIFIER(?) (time, name, source, context, body)
+	const insert = `INSERT INTO IDENTIFIER(?) (time, name, body, source, context)
 SELECT TO_TIMESTAMP_NTZ(RTRIM(value:time::string, 'Z'), 'AUTO'),
-       value:name::string, value:source, value:context, value:body
+       value:name::string, value:body, value:source, value:context
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`
 	return dbsink.Insert("snowflake", conn, insert, table), nil
 }

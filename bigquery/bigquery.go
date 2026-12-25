@@ -1,0 +1,90 @@
+package bigquery
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
+)
+
+type Sink = dbsink.Sink
+
+var component = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+func New(client *http.Client, table string) (*Sink, error) {
+	if client == nil {
+		return nil, errors.New("bigquery: missing authorized HTTP client")
+	}
+	parts := strings.Split(table, ".")
+	if len(parts) != 3 || !component.MatchString(parts[0]) || !component.MatchString(parts[1]) || !component.MatchString(parts[2]) {
+		return nil, errors.New("bigquery: expected project.dataset.table")
+	}
+	url := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s/datasets/%s/tables/%s/insertAll", parts[0], parts[1], parts[2])
+	transport := *client
+	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return dbsink.New("bigquery", func(ctx context.Context, batch dbsink.Batch) error {
+		type fields struct {
+			Time    string `json:"time"`
+			Name    string `json:"name"`
+			Body    string `json:"body"`
+			Source  string `json:"source"`
+			Context string `json:"context"`
+		}
+		type row struct {
+			JSON fields `json:"json"`
+		}
+		rows := make([]row, 0, len(batch))
+		for _, data := range batch {
+			var event struct {
+				Time                  time.Time
+				Name                  string
+				Body, Source, Context json.RawMessage
+			}
+			if err := json.Unmarshal(data, &event); err != nil {
+				return err
+			}
+			rows = append(rows, row{JSON: fields{
+				Time:    event.Time.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
+				Name:    event.Name,
+				Body:    string(event.Body),
+				Source:  string(event.Source),
+				Context: string(event.Context),
+			}})
+		}
+		payload, err := json.Marshal(map[string]any{"rows": rows})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := transport.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("bigquery: HTTP status %d", resp.StatusCode)
+		}
+		var result struct {
+			Errors []json.RawMessage `json:"insertErrors"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&result); err != nil {
+			return err
+		}
+		if len(result.Errors) > 0 {
+			return fmt.Errorf("bigquery: %d row errors", len(result.Errors))
+		}
+		return nil
+	}), nil
+}

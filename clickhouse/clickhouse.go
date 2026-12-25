@@ -24,7 +24,7 @@ func New(conn Client, table string) (*Sink, error) {
 		return nil, errors.New("clickhouse: invalid table name")
 	}
 	table = "`" + strings.ReplaceAll(table, ".", "`.`") + "`"
-	query := "INSERT INTO " + table + ` (time, name, source, context, body)
+	query := "INSERT INTO " + table + ` (time, name, body, source, context)
 SETTINGS async_insert = 0,
     date_time_input_format = 'best_effort',
     date_time_overflow_behavior = 'throw',

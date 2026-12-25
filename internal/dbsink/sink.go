@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sync"
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
-	"go.opentelemetry.io/otel/trace"
 )
 
 type Batch [][]byte
@@ -57,7 +55,7 @@ type barrier struct {
 
 func New(backend string, write func(context.Context, Batch) error) *Sink {
 	s := &Sink{
-		queue: make(chan []byte, 1024),
+		queue: make(chan []byte, 2048),
 		flush: make(chan barrier),
 		done:  make(chan struct{}),
 	}
@@ -73,6 +71,8 @@ const (
 var errClosed = errors.New("mtel: database sink closed")
 var errFull = errors.New("mtel: database queue full")
 
+func (*Sink) Enabled(string) bool { return true }
+
 func (s *Sink) Emit(ctx context.Context, r mtel.Record) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -84,11 +84,7 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) error {
 	if r.Source == nil {
 		r.Source = mtel.Fields{}
 	}
-	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-		fields := map[string]string{"trace_id": sc.TraceID().String(), "span_id": sc.SpanID().String()}
-		maps.Copy(fields, r.Context)
-		r.Context = fields
-	} else if r.Context == nil {
+	if r.Context == nil {
 		r.Context = map[string]string{}
 	}
 	if r.Body == nil {
@@ -172,7 +168,7 @@ func (s *Sink) failure() error {
 func (s *Sink) run(backend string, write func(context.Context, Batch) error) {
 	defer close(s.done)
 	ctx := context.WithValue(context.Background(), bridge.Suppress{}, true)
-	rows := make(Batch, 0, 128)
+	rows := make(Batch, 0, 256)
 	size := 0
 	var timer <-chan time.Time
 	flush := func() {

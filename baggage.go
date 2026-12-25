@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/unicode"
 )
 
 const (
@@ -15,29 +17,22 @@ const (
 )
 
 type Propagator struct {
-	keys []string
+	noTrace bool
 }
 
-func Baggage(keys ...string) Propagator {
-	selected := make([]string, 0, len(keys))
-	for _, k := range keys {
-		switch k {
-		case "", "trace_id", "span_id", "trace_flags":
-			continue
-		}
-		if strings.IndexFunc(k, func(r rune) bool {
-			return r <= 32 || r >= 127 || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r)
-		}) < 0 {
-			selected = append(selected, k)
-		}
+func validKey(key string) bool {
+	switch key {
+	case "", "trace_id", "span_id", "trace_flags", "traceId", "spanId", "traceFlags":
+		return false
 	}
-	slices.Sort(selected)
-	return Propagator{slices.Compact(selected)}
+	return !strings.EqualFold(key, "traceparent") && !strings.EqualFold(key, "tracestate") && strings.IndexFunc(key, func(r rune) bool {
+		return r <= 32 || r >= 127 || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r)
+	}) < 0
 }
 
 func (p Propagator) Inject(ctx context.Context, existing []string) string {
 	values := fields(ctx)
-	if len(values) == 0 || len(p.keys) == 0 {
+	if len(values) == 0 {
 		return ""
 	}
 	size, n := 0, 0
@@ -57,12 +52,15 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 		}
 	}
 	var out strings.Builder
-	for _, k := range p.keys {
-		v, ok := values[k]
-		if !ok || seen[k] || len(v)+len(k)+1 > maxBytes-size || !utf8.ValidString(v) {
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		if !validKey(k) {
 			continue
 		}
-		v = url.PathEscape(v)
+		v := values[k]
+		if seen[k] || len(v)+len(k)+1 > maxBytes-size || !utf8.ValidString(v) {
+			continue
+		}
+		v = strings.ReplaceAll(url.PathEscape(v), "=", "%3D")
 		member := k + "=" + v
 		if len(member)+size > maxBytes {
 			continue
@@ -81,7 +79,7 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 }
 
 func (p Propagator) Extract(ctx context.Context, headers []string) context.Context {
-	if len(p.keys) == 0 || len(headers) == 0 {
+	if len(headers) == 0 {
 		return ctx
 	}
 	size, n := 0, 0
@@ -99,16 +97,22 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 			}
 			pair, _, _ := strings.Cut(member, ";")
 			key, value, ok := strings.Cut(pair, "=")
-			key = strings.TrimSpace(key)
-			if !ok || !slices.Contains(p.keys, key) {
+			key = strings.Trim(key, " \t")
+			if !ok || !validKey(key) {
 				continue
 			}
 			if _, ok := local[key]; ok {
 				continue
 			}
-			decoded, err := url.PathUnescape(strings.TrimSpace(value))
-			if err != nil || !utf8.ValidString(decoded) {
+			decoded, err := url.PathUnescape(strings.Trim(value, " \t"))
+			if err != nil {
 				continue
+			}
+			if !utf8.ValidString(decoded) {
+				decoded, err = unicode.UTF8.NewDecoder().String(decoded)
+				if err != nil {
+					continue
+				}
 			}
 			if incoming == nil {
 				incoming = make(map[string]string, len(local)+1)

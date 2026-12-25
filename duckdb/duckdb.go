@@ -18,9 +18,9 @@ func New(conn *sql.DB, table string) (*Sink, error) {
 		return nil, errors.New("duckdb: invalid table name")
 	}
 	table = `"` + strings.ReplaceAll(table, ".", `"."`) + `"`
-	query := `INSERT INTO ` + table + ` (time, name, source, context, body)
+	query := `INSERT INTO ` + table + ` (time, name, body, source, context)
 SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
-       value -> 'source', value -> 'context', value -> 'body'
+       value -> 'body', value -> 'source', value -> 'context'
 FROM json_each(?)`
 	return dbsink.Insert("duckdb", conn, query), nil
 }

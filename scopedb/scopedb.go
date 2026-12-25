@@ -24,11 +24,19 @@ func New[T any](appendNDJSON func(context.Context, []byte) (T, error)) (*Sink, e
 			}
 			dec := json.NewDecoder(bytes.NewReader(row))
 			dec.UseNumber()
-			var fields map[string]any
-			if err := dec.Decode(&fields); err != nil {
+			var event struct {
+				Time    string            `json:"time"`
+				Name    string            `json:"name"`
+				Body    map[string]any    `json:"body"`
+				Source  map[string]any    `json:"source"`
+				Context map[string]string `json:"context"`
+			}
+			if err := dec.Decode(&event); err != nil {
 				return err
 			}
-			data, err := json.Marshal(quoteLargeIntegers(fields))
+			quoteLargeIntegers(event.Body)
+			quoteLargeIntegers(event.Source)
+			data, err := json.Marshal(event)
 			if err != nil {
 				return err
 			}

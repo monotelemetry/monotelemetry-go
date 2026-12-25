@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"os"
@@ -21,12 +22,10 @@ type Fields map[string]any
 type Record struct {
 	Time    time.Time         `json:"time"`
 	Name    string            `json:"name"`
+	Body    Fields            `json:"body"`
 	Source  Fields            `json:"source"`
 	Context map[string]string `json:"context"`
-	Body    Fields            `json:"body"`
 }
-
-type Sink func(context.Context, Record) error
 
 type Emitter struct {
 	source Fields
@@ -35,23 +34,29 @@ type Emitter struct {
 
 var current atomic.Pointer[Emitter]
 
-func Init(service string) {
-	SetDefault(New(Fields{"service": service}, JSON(os.Stdout)))
+func Init(service string) error {
+	return SetDefault(New(Fields{"service": service}, JSON(os.Stdout)))
 }
 
 func Default() *Emitter {
 	return current.Load()
 }
 
-func SetDefault(e *Emitter) {
-	current.Store(e)
+func SetDefault(e *Emitter) error {
+	if e == nil {
+		return errors.New("mtel: default emitter cannot be nil")
+	}
+	if !current.CompareAndSwap(nil, e) {
+		return errors.New("mtel: default emitter already initialized")
+	}
+	return nil
 }
 
 func New(source Fields, sink Sink) *Emitter {
 	return &Emitter{source: maps.Clone(source), sink: sink}
 }
 
-func JSON(w io.Writer) Sink {
+func JSON(w io.Writer) SinkFunc {
 	var mu sync.Mutex
 	enc := json.NewEncoder(w)
 	return func(_ context.Context, r Record) error {
@@ -104,7 +109,7 @@ func (e *Emitter) Event(ctx context.Context, name string, body Fields) error {
 }
 
 func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
-	if e == nil || e.sink == nil {
+	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil || !e.sink.Enabled(name) {
 		return nil
 	}
 	var pcs [1]uintptr
@@ -126,13 +131,17 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
 			body[key] = v.Error()
 		}
 	}
-	return e.Capture(ctx, Record{Name: name, Body: body, Source: source})
+	return e.capture(ctx, Record{Name: name, Body: body, Source: source})
 }
 
 func (e *Emitter) Capture(ctx context.Context, r Record) error {
-	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil {
+	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil || !e.sink.Enabled(r.Name) {
 		return nil
 	}
+	return e.capture(ctx, r)
+}
+
+func (e *Emitter) capture(ctx context.Context, r Record) error {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -149,5 +158,5 @@ func (e *Emitter) Capture(ctx context.Context, r Record) error {
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	return e.sink(context.WithValue(ctx, bridge.Suppress{}, true), r)
+	return e.sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
 }
