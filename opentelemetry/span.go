@@ -1,4 +1,4 @@
-package mteltrace
+package opentelemetry
 
 import (
 	"context"
@@ -30,7 +30,7 @@ type processor struct {
 	failure atomic.Pointer[error]
 }
 
-func NewProcessor(e *mtel.Emitter) sdktrace.SpanProcessor { return &processor{emitter: e} }
+func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor { return &processor{emitter: e} }
 
 func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	if parent.Value(bridge.Suppress{}) != nil {
@@ -57,13 +57,13 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	resource := s.Resource()
 	ctx = context.WithValue(ctx, bridge.SpanKey{}, bridge.Span{
 		Scope: scope.Name, Version: scope.Version, ScopeSchema: scope.SchemaURL,
-		ScopeAttributes: attributes(scope.Attributes.ToSlice()),
-		Resource:        attributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
+		ScopeAttributes: fromAttributes(scope.Attributes.ToSlice()),
+		Resource:        fromAttributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
 	})
 	attrs := s.Attributes()
 	body := spanFields(s)
 	if len(attrs) > 0 {
-		body["attributes"] = attributes(attrs)
+		body["attributes"] = fromAttributes(attrs)
 	}
 	record := mtel.Record{Time: s.StartTime(), Name: "span.started", Body: body, Source: source(s, attrs)}
 	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, started{ctx, record})
@@ -82,7 +82,7 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	native.Event = true
 	for _, event := range s.Events() {
 		native.DroppedAttributes = event.DroppedAttributeCount
-		p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: event.Time, Name: event.Name, Body: attributes(event.Attributes), Source: source(s, event.Attributes)})
+		p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes)})
 	}
 	body := spanFields(s)
 	status := s.Status()
@@ -91,7 +91,7 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		body["status_message"] = status.Description
 	}
 	attrs := s.Attributes()
-	body["attributes"] = attributes(attrs)
+	body["attributes"] = fromAttributes(attrs)
 	if n := s.DroppedAttributes(); n > 0 {
 		body["dropped_attributes_count"] = n
 	}
@@ -104,7 +104,7 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	var links []mtel.Fields
 	for _, link := range s.Links() {
 		sc := link.SpanContext
-		data := mtel.Fields{"trace_id": sc.TraceID().String(), "span_id": sc.SpanID().String(), "attributes": attributes(link.Attributes)}
+		data := mtel.Fields{"trace_id": sc.TraceID().String(), "span_id": sc.SpanID().String(), "attributes": fromAttributes(link.Attributes)}
 		traceDetails(data, sc)
 		if link.DroppedAttributeCount > 0 {
 			data["dropped_attributes_count"] = link.DroppedAttributeCount
@@ -141,7 +141,7 @@ func traceDetails(body mtel.Fields, sc trace.SpanContext) {
 	}
 }
 
-func attributes(attrs []attribute.KeyValue) map[string]any {
+func fromAttributes(attrs []attribute.KeyValue) map[string]any {
 	body := make(map[string]any, len(attrs))
 	for _, a := range attrs {
 		body[string(a.Key)] = attributeValue(a.Value)
@@ -152,7 +152,7 @@ func attributes(attrs []attribute.KeyValue) map[string]any {
 func attributeValue(v attribute.Value) any {
 	switch v.Type() {
 	case attribute.MAP:
-		return attributes(v.AsMap())
+		return fromAttributes(v.AsMap())
 	case attribute.SLICE:
 		list := v.AsSlice()
 		out := make([]any, len(list))

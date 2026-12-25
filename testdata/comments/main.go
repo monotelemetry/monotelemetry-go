@@ -9,7 +9,7 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
-	"github.com/monotelemetry/monotelemetry-go/otlp"
+	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 )
@@ -23,7 +23,7 @@ func main() {
 		}
 		processor := sdklog.NewBatchProcessor(exporter)
 		defer processor.Shutdown(context.Background())
-		sink = otlp.FromProcessor(processor)
+		sink = opentelemetry.NewSinkFromProcessor(processor)
 	}
 
 	comments := mtel.New(mtel.Fields{"service": "comments"}, sink)

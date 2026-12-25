@@ -15,9 +15,8 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/mtelslog"
-	"github.com/monotelemetry/monotelemetry-go/mteltrace"
 	"github.com/monotelemetry/monotelemetry-go/mtelzap"
-	"github.com/monotelemetry/monotelemetry-go/otlp"
+	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
@@ -45,7 +44,7 @@ func httpSink(t *testing.T, endpoint string, opts ...otlploghttp.Option) mtel.Si
 	t.Helper()
 	processor := sdklog.NewSimpleProcessor(httpExporter(t, endpoint, opts...))
 	t.Cleanup(func() { _ = processor.Shutdown(context.Background()) })
-	return otlp.FromProcessor(processor)
+	return opentelemetry.NewSinkFromProcessor(processor)
 }
 
 func logReceiver(t *testing.T) (string, <-chan *logs.ResourceLogs) {
@@ -122,7 +121,7 @@ func TestWrappedLoggersFollowApplicationLevels(t *testing.T) {
 func TestNativeInstrumentationToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	processor := sdklog.NewBatchProcessor(httpExporter(t, endpoint))
-	batch := otlp.FromProcessor(processor)
+	batch := opentelemetry.NewSinkFromProcessor(processor)
 	var logger *slog.Logger
 	var transport trace.Tracer
 	emitter := mtel.New(mtel.Fields{"service": "catalog"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
@@ -148,7 +147,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	slog.NewLogLogger(handler, slog.LevelError).Print("legacy")
 	zap.New(mtelzap.New(ctx, emitter), zap.AddCaller()).Named("store").With(zap.String("event.name", "stock.adjusted")).Info("stored", zap.Int("quantity", 3))
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(mteltrace.NewProcessor(emitter)))
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(emitter)))
 	transport = provider.Tracer("transport")
 	local := mtel.With(mtel.With(ctx, "trace_id", "local-trace"), "span_id", "local-span")
 	child, span := provider.Tracer("catalog").Start(local, "reserve",
@@ -356,7 +355,7 @@ func TestDefaultLogNamesToCollector(t *testing.T) {
 func TestErrorProvenanceToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	processor := sdklog.NewBatchProcessor(httpExporter(t, endpoint))
-	batch := otlp.FromProcessor(processor)
+	batch := opentelemetry.NewSinkFromProcessor(processor)
 	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
 		if payload, ok := r.Body["payload"].(mtel.Fields); ok {
 			payload["cause"] = "filtered"
@@ -441,7 +440,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithRawSpanLimits(limits),
 		sdktrace.WithResource(resource.NewWithAttributes("https://example.org/resource", attribute.String("service.name", "native"), attribute.Int("process.pid", 7))),
-		sdktrace.WithSpanProcessor(mteltrace.NewProcessor(emitter)),
+		sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(emitter)),
 	)
 	tracer := provider.Tracer("db.driver", trace.WithInstrumentationVersion("2.1"), trace.WithSchemaURL("https://example.org/scope"), trace.WithInstrumentationAttributes(attribute.String("driver", "sql")))
 	state, err := trace.ParseTraceState("db=read")

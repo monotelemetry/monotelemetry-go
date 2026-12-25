@@ -1,4 +1,4 @@
-package otlp
+package opentelemetry
 
 import (
 	"bytes"
@@ -53,12 +53,12 @@ type stream struct {
 	provider  log.LoggerProvider
 }
 
-func New(provider log.LoggerProvider) mtel.Sink {
+func NewSink(provider log.LoggerProvider) mtel.Sink {
 	s := &stream{provider: provider}
 	return mtel.SinkFunc(s.emit)
 }
 
-func FromProcessor(processor sdklog.Processor) mtel.Sink {
+func NewSinkFromProcessor(processor sdklog.Processor) mtel.Sink {
 	s := &stream{processor: processor}
 	return mtel.SinkFunc(s.emit)
 }
@@ -76,7 +76,7 @@ func (s *stream) logger(res *resource.Resource, scope string, span bridge.Span) 
 		provider = s.provider
 		s.mu.Unlock()
 	}
-	return provider.Logger(scope, log.WithInstrumentationVersion(span.Version), log.WithSchemaURL(span.ScopeSchema), log.WithInstrumentationAttributes(attributes(span.ScopeAttributes)...))
+	return provider.Logger(scope, log.WithInstrumentationVersion(span.Version), log.WithSchemaURL(span.ScopeSchema), log.WithInstrumentationAttributes(toAttributes(span.ScopeAttributes)...))
 }
 
 func severity(level string) log.Severity {
@@ -182,7 +182,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 	var res *resource.Resource
 	if s.processor != nil {
 		source := resourceFields(local, span.Resource)
-		res = resource.NewWithAttributes(span.ResourceSchema, attributes(source)...)
+		res = resource.NewWithAttributes(span.ResourceSchema, toAttributes(source)...)
 	}
 	var body map[string]any
 	if isSpan {
@@ -284,7 +284,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			attrs["code.function.name"] = fn
 		}
 	}
-	record.AddAttributes(attributes(attrs)...)
+	record.AddAttributes(toAttributes(attrs)...)
 	logger := s.logger(res, scope, span)
 	ctx = context.WithValue(context.Background(), bridge.Suppress{}, true)
 	if sc.IsValid() {
@@ -294,7 +294,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 	return nil
 }
 
-func attributes[T any](m map[string]T) []attribute.KeyValue {
+func toAttributes[T any](m map[string]T) []attribute.KeyValue {
 	out := make([]attribute.KeyValue, 0, len(m))
 	for key, v := range m {
 		out = append(out, attribute.KeyValue{Key: attribute.Key(key), Value: value(v)})
@@ -325,11 +325,11 @@ func value(v any) attribute.Value {
 		}
 		return attribute.StringValue(x.String())
 	case mtel.Fields:
-		return attribute.MapValue(attributes(x)...)
+		return attribute.MapValue(toAttributes(x)...)
 	case map[string]string:
-		return attribute.MapValue(attributes(x)...)
+		return attribute.MapValue(toAttributes(x)...)
 	case map[string]any:
-		return attribute.MapValue(attributes(x)...)
+		return attribute.MapValue(toAttributes(x)...)
 	}
 	if list := reflect.ValueOf(v); list.Kind() == reflect.Slice {
 		a := make([]attribute.Value, list.Len())

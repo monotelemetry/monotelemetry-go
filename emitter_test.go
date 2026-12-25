@@ -11,8 +11,8 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/mtelslog"
-	"github.com/monotelemetry/monotelemetry-go/mteltrace"
 	"github.com/monotelemetry/monotelemetry-go/mtelzap"
+	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/zap"
 )
@@ -68,7 +68,7 @@ func TestScopedAdapterEmitters(t *testing.T) {
 	slog.New(mtelslog.New(nil)).InfoContext(ctx, "hello")
 	slog.New(mtelslog.New(app)).InfoContext(ctx, "hello")
 	zap.New(mtelzap.New(t.Context(), nil)).Info("hello", mtelzap.Context(ctx))
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(mteltrace.NewProcessor(nil)))
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(nil)))
 	defer provider.Shutdown(t.Context())
 	_, span := provider.Tracer("files").Start(ctx, "index")
 	span.AddEvent("indexed")

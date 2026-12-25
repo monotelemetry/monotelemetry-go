@@ -20,7 +20,7 @@ import (
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/mtelgrpc"
 	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
-	"github.com/monotelemetry/monotelemetry-go/otlp"
+	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
@@ -306,7 +306,7 @@ func TestGRPCCollector(t *testing.T) {
 			processor = sdklog.NewSimpleProcessor(exporter)
 		}
 		provider := sdklog.NewLoggerProvider(sdklog.WithProcessor(processor))
-		sink := otlp.New(provider)
+		sink := opentelemetry.NewSink(provider)
 		emitter := mtel.New(mtel.Fields{"service": "frontend"}, sink)
 		if err := emitter.Event(valid, "cart.item_added", mtel.Fields{"quantity": 2}); err != nil {
 			t.Fatal(err)
@@ -379,7 +379,7 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 	exporter := httpExporter(t, receiver.URL+"/prefix", otlploghttp.WithHeaders(map[string]string{"X-Tenant": "app"}))
 	processor := sdklog.NewBatchProcessor(exporter, sdklog.WithMaxQueueSize(2048), sdklog.WithExportMaxBatchSize(512), sdklog.WithExportInterval(time.Second))
 	provider := sdklog.NewLoggerProvider(sdklog.WithProcessor(processor))
-	service := mtel.New(mtel.Fields{"service": "flags"}, otlp.New(provider))
+	service := mtel.New(mtel.Fields{"service": "flags"}, opentelemetry.NewSink(provider))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if err := service.Event(ctx, "flags.loaded", nil); err != nil {
