@@ -54,15 +54,16 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if name == "" {
 		name = "log"
 	}
-	var extra mtel.Fields
+	var overrides map[string]string
 	set := func(key, value string) {
-		if original, exists := body[key]; exists {
-			if extra == nil {
-				extra = mtel.Fields{}
-			}
-			extra[key] = original
+		if _, exists := body[key]; !exists {
+			body[key] = value
+			return
 		}
-		body[key] = value
+		if overrides == nil {
+			overrides = make(map[string]string)
+		}
+		overrides[key] = value
 	}
 	set(slog.LevelKey, level)
 	set(slog.MessageKey, message)
@@ -75,18 +76,8 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if f.Stacktrace != "" {
 		set("stacktrace", f.Stacktrace)
 	}
-	if extra != nil {
-		if previous, ok := body["extra"]; ok {
-			extra["extra"] = previous
-		}
-		body["extra"] = extra
-		if len(f.errorPath) > 0 {
-			if _, moved := extra[f.errorPath[0]]; moved {
-				f.errorPath = append([]string{"extra"}, f.errorPath...)
-			}
-		}
-	}
 	ctx = context.WithValue(ctx, bridge.LogKey{}, bridge.Log{
+		Overrides: overrides,
 		Named:     f.Logger != "",
 		Stack:     f.Stacktrace != "",
 		ErrorPath: f.errorPath,

@@ -141,24 +141,29 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) error {
 			body[key] = v.Error()
 		}
 	}
-	return e.capture(ctx, Record{Name: name, Body: body, Source: source})
+	return e.capture(ctx, Record{Name: name, Body: body, Source: source}, true)
 }
 
 func (e *Emitter) Capture(ctx context.Context, r Record) error {
 	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil || !e.sink.Enabled(r.Name) {
 		return nil
 	}
-	return e.capture(ctx, r)
+	generated := ctx.Value(bridge.LogKey{}) != nil || ctx.Value(bridge.SpanKey{}) != nil
+	return e.capture(ctx, r, generated)
 }
 
-func (e *Emitter) capture(ctx context.Context, r Record) error {
+func (e *Emitter) capture(ctx context.Context, r Record, generated bool) error {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
 	r.Time = r.Time.UTC()
 	source := make(Fields, len(e.source)+len(r.Source))
-	maps.Copy(source, e.source)
-	maps.Copy(source, r.Source)
+	defaults, explicit := e.source, r.Source
+	if generated {
+		defaults, explicit = r.Source, e.source
+	}
+	maps.Copy(source, defaults)
+	maps.Copy(source, explicit)
 	r.Source = source
 	meta := fields(ctx).values
 	inherited := make(map[string]string, len(meta)+len(r.Context))

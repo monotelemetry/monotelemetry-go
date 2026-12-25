@@ -82,7 +82,7 @@ func checkCapturedLog(t *testing.T, entry *logs.LogRecord, severity logs.Severit
 		t.Fatal(level, entry)
 	}
 	attrs := values(entry.Attributes)
-	body := values(attrs["body"].GetKvlistValue().GetValues())
+	body := groupFields(attrs, "body")
 	if body["msg"] != nil || body["level"] != nil || attrs["msg"] != nil || attrs["level"] != nil {
 		t.Fatal(level, entry)
 	}
@@ -187,8 +187,8 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	for i, name := range []string{"item.created", "log", "log", "stock.adjusted"} {
 		entry := plain[i]
 		attrs := values(entry.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
-		inherited := values(attrs["context"].GetKvlistValue().GetValues())
+		body := groupFields(attrs, "body")
+		inherited := groupFields(attrs, "context")
 		if entry.EventName != name || entry.TimeUnixNano == 0 || attrs["code.file.path"].GetStringValue() != "capture_integration_test.go" {
 			t.Fatal(i, entry)
 		}
@@ -224,8 +224,8 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	for i, name := range []string{"span.started", "log", "span.ended", "span.started", "span.ended"} {
 		entry := spans[i]
 		attrs := values(entry.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
-		inherited := values(attrs["context"].GetKvlistValue().GetValues())
+		body := groupFields(attrs, "body")
+		inherited := groupFields(attrs, "context")
 		id := sc
 		if i >= 3 {
 			id = other.SpanContext()
@@ -299,7 +299,7 @@ func TestCapturedLogLevelsToCollector(t *testing.T) {
 		entry := (<-records).ScopeLogs[0].LogRecords[0]
 		checkCapturedLog(t, entry, severity, level, "filtered")
 		attrs := values(entry.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
+		body := groupFields(attrs, "body")
 		if entry.EventName != "cache.lookup" || body["message"].GetStringValue() != "custom" || body["event.name"] != nil {
 			t.Fatal(level, entry)
 		}
@@ -390,8 +390,8 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 		}
 		entry := scope.LogRecords[0]
 		attrs := values(entry.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
-		inherited := values(attrs["context"].GetKvlistValue().GetValues())
+		body := groupFields(attrs, "body")
+		inherited := groupFields(attrs, "context")
 		if attrs["error.type"] != nil || attrs["http.method"] != nil || inherited["trace_id"].GetStringValue() != "order-id" || inherited["span_id"].GetStringValue() != "stage-id" {
 			t.Fatal(entry)
 		}
@@ -404,8 +404,8 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		case 1:
-			extra := values(body["extra"].GetKvlistValue().GetValues())
-			if extra["error_type"].GetStringValue() != "business" || body["error_type"] != nil || body["exception_type"] != nil {
+
+			if body["error_type"].GetStringValue() != "business" || body["exception_type"] != nil {
 				t.Fatal(entry)
 			}
 			if scope.Scope.Name != "cache" || attrs["exception.message"].GetStringValue() != "EOF" || body["error"] != nil || body["logger"] != nil || body["stacktrace"] != nil || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.stacktrace"].GetStringValue() == "" {
@@ -432,7 +432,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 		return send.Emit(ctx, r)
 	}))
 	limits := sdktrace.NewSpanLimits()
-	limits.AttributeCountLimit = 4
+	limits.AttributeCountLimit = 5
 	limits.EventCountLimit = 2
 	limits.AttributePerEventCountLimit = 4
 	limits.LinkCountLimit = 1
@@ -449,7 +449,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	}
 	remote := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: 0x81, TraceState: state})
 	ctx := trace.ContextWithRemoteSpanContext(t.Context(), remote)
-	_, span := tracer.Start(ctx, "query", trace.WithAttributes(attribute.String("code.function.name", "driver.Query"), attribute.String("body", "shadow")))
+	_, span := tracer.Start(ctx, "query", trace.WithAttributes(attribute.String("code.function.name", "driver.Query"), attribute.String("body", "shadow"), attribute.String("source.service", "other")))
 	span.SetAttributes(attribute.String("error.type", "PlanError"), attribute.Float64("db.cost", 2), attribute.Int("dropped", 1))
 	span.AddLink(trace.Link{SpanContext: remote})
 	span.AddLink(trace.Link{SpanContext: remote, Attributes: []attribute.KeyValue{attribute.Int("index", 7), attribute.Int("dropped", 1)}})
@@ -481,8 +481,8 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 		}
 		entry := scope.LogRecords[0]
 		attrs := values(entry.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
-		if local := values(attrs["source"].GetKvlistValue().GetValues()); len(local) != 1 || local["service"].GetStringValue() != "local" {
+		body := groupFields(attrs, "body")
+		if local := groupFields(attrs, "source"); len(local) != 1 || local["service"].GetStringValue() != "local" {
 			t.Fatal(entry)
 		}
 		if entry.EventName != name || entry.ObservedTimeUnixNano == 0 || entry.Flags != uint32(span.SpanContext().TraceFlags()) || entry.SeverityNumber != 0 {
@@ -502,7 +502,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 			}
 		case "span.started", "span.ended":
 			original := values(body["attributes"].GetKvlistValue().GetValues())
-			if len(original) != 1 || body["dropped_attributes_count"] != nil || original["body"].GetStringValue() != "shadow" || attrs["code.function.name"].GetStringValue() != "driver.Query" || body["trace_state"].GetStringValue() != "db=read" {
+			if len(original) != 2 || original["source.service"].GetStringValue() != "other" || body["dropped_attributes_count"] != nil || original["body"].GetStringValue() != "shadow" || attrs["code.function.name"].GetStringValue() != "driver.Query" || body["trace_state"].GetStringValue() != "db=read" {
 				t.Fatal(entry)
 			}
 			if name == "span.started" {
@@ -523,12 +523,32 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	}
 }
 
+func TestConfiguredSourceWinsOverCallsite(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	emitter := mtel.New(mtel.Fields{"component": "app", "location": "client.go:42"}, httpSink(t, endpoint))
+	if err := emitter.Event(t.Context(), "file.saved", mtel.Fields{"component": "payload"}); err != nil {
+		t.Fatal(err)
+	}
+	slog.New(mtelslog.New(emitter)).WarnContext(t.Context(), "saved")
+	for range 2 {
+		log := (<-records).ScopeLogs[0].LogRecords[0]
+		attrs := values(log.Attributes)
+		if attrs["source.component"].GetStringValue() != "app" || attrs["code.file.path"].GetStringValue() != "client.go" || attrs["code.line.number"].GetIntValue() != 42 || attrs["source.location"] != nil {
+			t.Fatal(log)
+		}
+		if log.EventName == "file.saved" && attrs["body.component"].GetStringValue() != "payload" {
+			t.Fatal(log)
+		}
+	}
+}
+
 func TestSourceMappingToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	sink := httpSink(t, endpoint)
 	emitter := mtel.New(mtel.Fields{
 		"service": "catalog", "env": "prod", "zone": "east-1a", "host": "node", "process_id": "0531",
 		"cluster": "app", "namespace": "shop", "pod": "catalog-0", "container": "api",
+		"component": "default", "location": "default.go:1",
 	}, sink)
 	for i, location := range []string{"C:/work/catalog.go:75", "", ":42", "server.go:0", "server.go:-1", "server.go:line", "server.go:5:6"} {
 		origin := mtel.Fields{"location": location, "component": "user"}
@@ -544,7 +564,7 @@ func TestSourceMappingToCollector(t *testing.T) {
 		resource := values(res.Resource.Attributes)
 		entry := res.ScopeLogs[0].LogRecords[0]
 		attrs := values(entry.Attributes)
-		source := values(attrs["source"].GetKvlistValue().GetValues())
+		source := groupFields(attrs, "source")
 		if source["service"] != nil || source["component"].GetStringValue() != "user" || attrs["code.function.name"] != nil {
 			t.Fatal(entry)
 		}
@@ -558,7 +578,7 @@ func TestSourceMappingToCollector(t *testing.T) {
 			t.Fatal(res)
 		}
 		for key, want := range map[string]string{
-			"service.name": "catalog", "deployment.environment.name": "production", "cloud.availability_zone": "east-1a", "host.name": "node",
+			"service.name": "catalog", "deployment.environment.name": "prod", "cloud.availability_zone": "east-1a", "host.name": "node",
 			"k8s.cluster.name": "app", "k8s.namespace.name": "shop", "k8s.pod.name": "catalog-0", "k8s.container.name": "api",
 		} {
 			if resource[key].GetStringValue() != want {
@@ -588,7 +608,7 @@ func TestTypedSourceAndLogKeepInputsAcrossSinks(t *testing.T) {
 	entry := res.ScopeLogs[0].LogRecords[0]
 	checkCapturedLog(t, entry, 13, "WARN", "saved")
 	attrs := values(entry.Attributes)
-	local := values(attrs["source"].GetKvlistValue().GetValues())
+	local := groupFields(attrs, "source")
 	node := values(local["node"].GetKvlistValue().GetValues())
 	if local["service.name"] != nil || local["process_id"] != nil || local["service"].GetStringValue() != "local" || local["region"] == nil || local["region"].GetBoolValue() || !node["active"].GetBoolValue() || node["roles"].GetArrayValue().GetValues()[0].GetStringValue() != "worker" {
 		t.Fatal(entry)
@@ -618,8 +638,8 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 	for i, id := range []string{"P43", "P42", "", "P43"} {
 		row := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(row.Attributes)
-		fields := values(attrs["context"].GetKvlistValue().GetValues())
-		body := values(attrs["body"].GetKvlistValue().GetValues())
+		fields := groupFields(attrs, "context")
+		body := groupFields(attrs, "body")
 		if fields["post_id"].GetStringValue() != id || body[""] != nil {
 			t.Fatal(row)
 		}
@@ -650,19 +670,18 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 	sink := httpSink(t, endpoint)
 	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
 		if r.Name == "log" {
-			extra, _ := r.Body["extra"].(mtel.Fields)
-			if r.Body["error_type"] != "*errors.errorString" || r.Body["exception_type"] != "custom" || extra["error_type"] != "business" || extra["msg"] != "note" || extra["level"] != "user" {
+			if r.Body["exception_type"] != "custom" || r.Body["error_type"] != "business" || r.Body["msg"] != "note" || r.Body["level"] != "user" {
 				t.Fatal(r)
 			}
 		}
-		if r.Body["msg"] == "remove" {
+		if r.Body["remove"] == true {
 			delete(r.Body, "cause")
 		}
 		return sink.Emit(ctx, r)
 	}))
 	logger := slog.New(mtelslog.New(emitter))
 	for _, msg := range []string{"keep", "remove"} {
-		logger.ErrorContext(t.Context(), msg, "cause", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
+		logger.ErrorContext(t.Context(), msg, "remove", msg == "remove", "cause", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
 	}
 	input := mtel.Fields{"cause": io.EOF, "error_type": "business", "exception_type": "custom"}
 	if err := emitter.Event(t.Context(), "document.read", input); err != nil {
@@ -674,20 +693,20 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 	for i := range 3 {
 		row := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(row.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
+		body := groupFields(attrs, "body")
 		if body["exception_type"].GetStringValue() != "custom" {
 			t.Fatal(row)
 		}
 		if i < 2 {
-			extra := values(body["extra"].GetKvlistValue().GetValues())
-			if extra["error_type"].GetStringValue() != "business" || extra["msg"].GetStringValue() != "note" || extra["level"].GetStringValue() != "user" {
+
+			if body["error_type"].GetStringValue() != "business" || body["msg"].GetStringValue() != "note" || body["level"].GetStringValue() != "user" {
 				t.Fatal(row)
 			}
 		} else if body["error_type"].GetStringValue() != "business" || body["extra"] != nil {
 			t.Fatal(row)
 		}
 		if i == 0 {
-			if body["error_type"] != nil {
+			if body["error_type"].GetStringValue() != "business" || row.Body.GetStringValue() != "keep" || row.SeverityText != "ERROR" {
 				t.Fatal(row)
 			}
 			if attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.message"].GetStringValue() != "EOF" {
@@ -706,8 +725,7 @@ func TestZapConflictingKeysToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
 	app := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
-		extra, _ := r.Body["extra"].(mtel.Fields)
-		if r.Body["logger"] != "worker" || extra["logger"] != "field" || extra["stacktrace"] != "app" || extra["extra"] != "original" {
+		if r.Body["logger"] != "field" || r.Body["stacktrace"] != "app" || r.Body["extra"] != "original" {
 			t.Fatal(r)
 		}
 		return send.Emit(ctx, r)
@@ -718,12 +736,12 @@ func TestZapConflictingKeysToCollector(t *testing.T) {
 	record := scope.LogRecords[0]
 	checkCapturedLog(t, record, 17, "error", "read")
 	attrs := values(record.Attributes)
-	body := values(attrs["body"].GetKvlistValue().GetValues())
-	extra := values(body["extra"].GetKvlistValue().GetValues())
+	body := groupFields(attrs, "body")
+
 	if scope.Scope.Name != "worker" || attrs["exception.message"].GetStringValue() != "EOF" || !strings.Contains(attrs["exception.stacktrace"].GetStringValue(), "TestZapConflictingKeysToCollector") {
 		t.Fatal(scope)
 	}
-	if len(body) != 1 || len(extra) != 3 || extra["logger"].GetStringValue() != "field" || extra["stacktrace"].GetStringValue() != "app" || extra["extra"].GetStringValue() != "original" {
+	if len(body) != 3 || body["logger"].GetStringValue() != "field" || body["stacktrace"].GetStringValue() != "app" || body["extra"].GetStringValue() != "original" {
 		t.Fatal(record)
 	}
 }

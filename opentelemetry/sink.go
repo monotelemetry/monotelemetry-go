@@ -134,9 +134,6 @@ func resourceFields(local map[string]any, detected map[string]any) map[string]an
 				if !ok || strings.TrimSpace(text) == "" {
 					continue
 				}
-				if candidate == "env" && text == "prod" {
-					text = "production"
-				}
 				v = text
 			}
 			current, _ := res[canonical].(string)
@@ -203,36 +200,41 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			delete(fields, "span_id")
 		}
 	}
-	attrs := map[string]any{
-		"body":    body,
-		"source":  local,
-		"context": fields,
-	}
+	attrs := make(map[string]any, len(body)+len(local)+len(fields))
 	scope := "monotelemetry"
 	if native, captured := ctx.Value(bridge.LogKey{}).(bridge.Log); captured {
-		if level, ok := body[slog.LevelKey].(string); ok {
+		take := func(key string) (string, bool) {
+			if value, ok := native.Overrides[key]; ok {
+				return value, true
+			}
+			value, ok := body[key].(string)
+			if ok {
+				delete(body, key)
+			}
+			return value, ok
+		}
+		if level, ok := take(slog.LevelKey); ok {
 			record.SetSeverity(severity(level))
 			record.SetSeverityText(level)
-			delete(body, slog.LevelKey)
 		}
-		if msg, ok := body[slog.MessageKey].(string); ok {
+		if msg, ok := take(slog.MessageKey); ok {
 			record.SetBody(attribute.StringValue(msg))
-			delete(body, slog.MessageKey)
 		}
-		if name, ok := body["logger"].(string); native.Named && ok && name != "" {
-			scope = name
-			delete(body, "logger")
+		if native.Named {
+			if name, ok := take("logger"); ok {
+				scope = name
+			}
 		}
 		if len(native.ErrorPath) > 0 {
 			if msg, ok := takeError(body, native.ErrorPath); ok {
 				attrs["exception.message"] = msg
-				if kind, ok := body["error_type"].(string); ok {
+				if kind, ok := take("error_type"); ok {
 					attrs["exception.type"] = kind
-					delete(body, "error_type")
 				}
-				if stack, ok := body["stacktrace"].(string); native.Stack && ok {
-					attrs["exception.stacktrace"] = stack
-					delete(body, "stacktrace")
+				if native.Stack {
+					if stack, ok := take("stacktrace"); ok {
+						attrs["exception.stacktrace"] = stack
+					}
 				}
 			}
 		}
@@ -260,7 +262,14 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			}
 		}
 		for k, v := range original {
-			if _, exists := attrs[k]; !exists && k != "" {
+			prefix, field, _ := strings.Cut(k, ".")
+			_, sourceKey := local[field]
+			_, contextKey := r.Context[field]
+			if k == "" || k == "body" || k == "context" || k == "source" || k == "body.attributes" ||
+				(prefix == "source" && sourceKey) || (prefix == "context" && contextKey) {
+				continue
+			}
+			if _, exists := attrs[k]; !exists {
 				attrs[k] = v
 				delete(original, k)
 			}
@@ -283,6 +292,17 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 		if fn, ok := ctx.Value(bridge.FunctionKey{}).(string); ok {
 			attrs["code.function.name"] = fn
 		}
+	}
+	for k, v := range body {
+		if _, exists := attrs["body."+k]; !exists {
+			attrs["body."+k] = v
+		}
+	}
+	for k, v := range local {
+		attrs["source."+k] = v
+	}
+	for k, v := range fields {
+		attrs["context."+k] = v
 	}
 	record.AddAttributes(toAttributes(attrs)...)
 	logger := s.logger(res, scope, span)

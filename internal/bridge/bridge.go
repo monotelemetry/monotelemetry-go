@@ -16,6 +16,7 @@ type LogKey struct{}
 type SpanKey struct{}
 
 type Log struct {
+	Overrides map[string]string
 	Named     bool
 	ErrorPath []string
 	Stack     bool

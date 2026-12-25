@@ -34,6 +34,16 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func groupFields(attrs map[string]*common.AnyValue, group string) map[string]*common.AnyValue {
+	fields := make(map[string]*common.AnyValue)
+	for key, value := range attrs {
+		if field, ok := strings.CutPrefix(key, group+"."); ok {
+			fields[field] = value
+		}
+	}
+	return fields
+}
+
 func values(fields []*common.KeyValue) map[string]*common.AnyValue {
 	result := make(map[string]*common.AnyValue, len(fields))
 	for _, f := range fields {
@@ -157,10 +167,10 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		log := resource.ScopeLogs[0].LogRecords[0]
 		names[log.EventName]++
 		attrs := values(log.Attributes)
-		body := values(attrs["body"].GetKvlistValue().GetValues())
-		source := values(attrs["source"].GetKvlistValue().GetValues())
-		inherited := values(attrs["context"].GetKvlistValue().GetValues())
-		if len(attrs) != 6 || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
+		body := groupFields(attrs, "body")
+		source := groupFields(attrs, "source")
+		inherited := groupFields(attrs, "context")
+		if len(attrs) != 3+len(body)+len(source)+len(inherited) || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
 		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["region"].GetStringValue() != "east" || inherited["tenant_id"].GetStringValue() != "T42" {
@@ -259,12 +269,12 @@ func TestGRPCCollector(t *testing.T) {
 			for _, scope := range resource.ScopeLogs {
 				for _, entry := range scope.LogRecords {
 					attrs := values(entry.Attributes)
-					ctx := values(attrs["context"].GetKvlistValue().GetValues())
+					ctx := groupFields(attrs, "context")
 					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
 						t.Error(entry)
 					}
 					if entry.EventName == "cart.item_added" {
-						body := values(attrs["body"].GetKvlistValue().GetValues())
+						body := groupFields(attrs, "body")
 						if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
 							t.Error(entry)
 						}
@@ -356,11 +366,11 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 					n++
 					attrs := values(log.Attributes)
 					for _, key := range []string{"body", "source", "context"} {
-						if attrs[key].GetKvlistValue() == nil {
-							t.Errorf("missing %s", key)
+						if attrs[key] != nil {
+							t.Errorf("unexpected group %s", key)
 						}
 					}
-					body := values(attrs["body"].GetKvlistValue().GetValues())
+					body := groupFields(attrs, "body")
 					if log.EventName == "flag.evaluated" && body["tags"].GetArrayValue().Values[0].GetStringValue() != "original" {
 						t.Error("exported a later mutation")
 					}
