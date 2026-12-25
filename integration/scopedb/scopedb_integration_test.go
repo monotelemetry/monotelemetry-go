@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
+	_ "github.com/monotelemetry/monotelemetry-go/opentelemetry/tracecontext"
 	"github.com/monotelemetry/monotelemetry-go/scopedb"
 	driver "github.com/scopedb/goscopedb"
 	"go.opentelemetry.io/otel/trace"

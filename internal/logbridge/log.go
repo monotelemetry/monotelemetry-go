@@ -9,6 +9,7 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	_ "github.com/monotelemetry/monotelemetry-go/opentelemetry/tracecontext"
 	"go.opentelemetry.io/otel/trace"
 )
 

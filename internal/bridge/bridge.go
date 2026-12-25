@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 type Suppress struct{}
@@ -29,6 +30,19 @@ type Span struct {
 	Resource          map[string]any
 	Event             bool
 	DroppedAttributes int
+}
+
+var traceID atomic.Pointer[func(context.Context) string]
+
+func RegisterTraceID(resolve func(context.Context) string) {
+	traceID.Store(&resolve)
+}
+
+func ActiveTraceID(ctx context.Context) string {
+	if resolve := traceID.Load(); resolve != nil {
+		return (*resolve)(ctx)
+	}
+	return ""
 }
 
 func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]any) {
