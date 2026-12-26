@@ -75,8 +75,6 @@ const (
 var errClosed = errors.New("mtel: database sink closed")
 var errFull = errors.New("mtel: database queue full")
 
-func (*Sink) Enabled(string) bool { return true }
-
 func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
 	defer func() {
 		if err != nil {
@@ -204,6 +202,28 @@ func (s *Sink) failure() error {
 	return errors.Join(errs...)
 }
 
+func writeReason(err error) string {
+	var state interface{ SQLState() string }
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "write timed out"
+	case errors.Is(err, context.Canceled):
+		return "write canceled"
+	case errors.As(err, &state):
+		switch state.SQLState() {
+		case "42P01":
+			return "table does not exist, SQLSTATE 42P01"
+		case "42703":
+			return "column does not exist, SQLSTATE 42703"
+		case "42501":
+			return "permission denied, SQLSTATE 42501"
+		}
+	case err.Error() == "sql: database is closed":
+		return "database is closed"
+	}
+	return "write unconfirmed"
+}
+
 func (s *Sink) run(write func(context.Context, Batch) error) {
 	defer close(s.done)
 	ctx := context.WithValue(context.Background(), bridge.Suppress{}, true)
@@ -218,15 +238,12 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		target, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := write(target, rows)
 		cancel()
+		var reason string
+		if err != nil {
+			reason = writeReason(err)
+		}
 		s.mu.Lock()
 		if err != nil {
-			reason := "write unconfirmed"
-			switch {
-			case errors.Is(err, context.DeadlineExceeded):
-				reason = "write timed out"
-			case errors.Is(err, context.Canceled):
-				reason = "write canceled"
-			}
 			s.recordFailure(err, reason, len(rows))
 		}
 		s.buffered -= size

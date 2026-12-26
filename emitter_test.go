@@ -43,7 +43,7 @@ func TestScopedEmitter(t *testing.T) {
 	app.Event(inner, "explicit", nil)
 	mtel.Event(inner, "done", nil)
 	mtel.Event(mtel.WithEmitter(outer, app), "restored", nil)
-	if got := mtel.Propagation().Inject(inner, nil); got != "file_id=F42" {
+	if got := (mtel.Propagator{}).Inject(inner, nil); got != "file_id=F42" {
 		t.Fatalf("unexpected baggage: %s", got)
 	}
 	want := []string{"worker.start", "audit.nested", "app.explicit", "worker.done", "app.restored"}

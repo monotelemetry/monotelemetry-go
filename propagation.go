@@ -21,15 +21,6 @@ var parentFormat = regexp.MustCompile(`^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0
 var stateKey = regexp.MustCompile(`^([a-z][a-z0-9_*/-]{0,255}|[a-z0-9][a-z0-9_*/-]{0,240}@[a-z][a-z0-9_*/-]{0,13})$`)
 var stateValue = regexp.MustCompile(`^[\x20-\x7e]{1,256}$`)
 
-func Propagation() Propagator {
-	return Propagator{}
-}
-
-func (p Propagator) WithTraceContext(enabled bool) Propagator {
-	p.noTrace = !enabled
-	return p
-}
-
 func parseTrace(parents, states []string) remoteTrace {
 	if len(parents) != 1 {
 		return remoteTrace{}
@@ -71,7 +62,7 @@ func parseTrace(parents, states []string) remoteTrace {
 
 func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) context.Context {
 	var incoming remoteTrace
-	if !p.noTrace {
+	if !p.BaggageOnly {
 		incoming = parseTrace(parents, states)
 	}
 	if incoming.parent == "" && ctx.Value(remoteTraceKey{}) == nil {
@@ -81,7 +72,7 @@ func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) 
 }
 
 func (p Propagator) InjectTrace(ctx context.Context) (parent, state string) {
-	if p.noTrace {
+	if p.BaggageOnly {
 		return "", ""
 	}
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)

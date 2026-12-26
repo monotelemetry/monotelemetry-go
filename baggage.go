@@ -18,7 +18,7 @@ const (
 )
 
 type Propagator struct {
-	noTrace bool
+	BaggageOnly bool
 }
 
 var token = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$")

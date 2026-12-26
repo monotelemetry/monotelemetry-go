@@ -2,7 +2,9 @@ package postgres_test
 
 import (
 	"database/sql"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -52,5 +54,41 @@ func TestPostgres(t *testing.T) {
         WHERE time > 'epoch' AND name='comment.posted' AND source->>'service'='test'
         AND context->>'user_id'='U7' AND body->'data'='[true,null,42,"中文"]'::jsonb`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("count %d: %v", count, err)
+	}
+}
+
+func TestPostgresWriteErrors(t *testing.T) {
+	dsn := os.Getenv("MTEL_POSTGRES_URL")
+	if dsn == "" {
+		t.Skip("MTEL_POSTGRES_URL is unset")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	sink, err := postgres.New(db, "pg_temp.private_events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := mtel.New(mtel.Fields{"service": "test"}, sink)
+	defer app.Shutdown(t.Context())
+
+	app.Event(t.Context(), "comment.posted", nil)
+	err = app.Flush(t.Context())
+	var state interface{ SQLState() string }
+	if !errors.As(err, &state) || state.SQLState() != "42P01" {
+		t.Fatalf("expected the original undefined table error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "table does not exist") || !strings.Contains(err.Error(), "42P01") || strings.Contains(err.Error(), "private_events") {
+		t.Fatalf("unexpected missing table diagnostic: %v", err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app.Event(t.Context(), "comment.posted", nil)
+	if err := app.Shutdown(t.Context()); err == nil || !strings.Contains(err.Error(), "database is closed") {
+		t.Fatalf("expected a closed database error, got %v", err)
 	}
 }

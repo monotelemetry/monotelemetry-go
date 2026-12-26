@@ -59,7 +59,7 @@ func TestTraceRelay(t *testing.T) {
 		if output.Context["trace_id"] != span.TraceID().String() {
 			t.Fatalf("active: %v", output)
 		}
-		if p, _ := mtel.Propagation().InjectTrace(active); p != "" {
+		if p, _ := (mtel.Propagator{}).InjectTrace(active); p != "" {
 			t.Error("overrode active span")
 		}
 		emitter.Event(mtel.With(ctx, "trace_id", "own"), "comment.hidden", nil)
@@ -70,7 +70,7 @@ func TestTraceRelay(t *testing.T) {
 }
 
 func TestInvalidTracePair(t *testing.T) {
-	p := mtel.Propagation()
+	p := mtel.Propagator{}
 	for _, parents := range [][]string{{parent, parent}, {"00-00000000000000000000000000000000-00f067aa0ba902b7-01"}, {parent + "-extra"}, {""}, nil} {
 		ctx := p.ExtractTrace(t.Context(), parents, []string{"vendor=value"})
 		if a, b := p.InjectTrace(ctx); a != "" || b != "" {
@@ -85,7 +85,7 @@ func TestInvalidTracePair(t *testing.T) {
 
 func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
 	const future = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03-extension"
-	p := mtel.Propagation()
+	p := mtel.Propagator{}
 	for _, c := range []struct{ state, want string }{
 		{"a=one, ,1@vendor=two", "a=one, ,1@vendor=two"},
 		{"a =one", ""},
@@ -100,7 +100,7 @@ func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
 }
 
 func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
-	p := mtel.Propagation()
+	p := mtel.Propagator{}
 	var members []string
 	for i := range 64 {
 		members = append(members, fmt.Sprintf("k%d=%s", i, strings.Repeat("x", 20)))
@@ -129,17 +129,17 @@ func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
 }
 
 func TestTraceOptOutPreservesBaggage(t *testing.T) {
-	p := mtel.Propagation().WithTraceContext(false)
+	p := mtel.Propagator{BaggageOnly: true}
 	ctx := p.ExtractTrace(t.Context(), []string{parent}, []string{"a=one"})
-	if a, b := mtel.Propagation().InjectTrace(ctx); a != "" || b != "" {
+	if a, b := (mtel.Propagator{}).InjectTrace(ctx); a != "" || b != "" {
 		t.Fatal(a, b)
 	}
-	ctx = mtel.Propagation().ExtractTrace(ctx, []string{parent}, []string{"a=one"})
+	ctx = mtel.Propagator{}.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
 	ctx = p.Extract(ctx, []string{"post_id=P42,user_id=U7"})
 	if a, b := p.InjectTrace(ctx); a != "" || b != "" || p.Inject(ctx, nil) != "post_id=P42,user_id=U7" {
 		t.Fatal("trace toggle changed baggage")
 	}
-	if a, b := p.WithTraceContext(true).InjectTrace(ctx); a != parent || b != "a=one" {
+	if a, b := (mtel.Propagator{}).InjectTrace(ctx); a != parent || b != "a=one" {
 		t.Fatal(a, b)
 	}
 }
@@ -173,7 +173,7 @@ func TestRedirectChain(t *testing.T) {
 	}))
 	defer original.Close()
 	ctx := mtel.With(t.Context(), "post_id", "P42")
-	ctx = mtel.Propagation().ExtractTrace(ctx, []string{parent}, []string{"a=one"})
+	ctx = mtel.Propagator{}.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
 	client := &http.Client{Transport: mtelhttp.Transport(nil)}
 	req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
 	if err != nil {
@@ -190,7 +190,7 @@ func TestRedirectChain(t *testing.T) {
 }
 
 func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
-	p := mtel.Propagation().WithTraceContext(false)
+	p := mtel.Propagator{BaggageOnly: true}
 	const header = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b"
 	ctx := p.Extract(t.Context(), []string{header})
 	var received mtel.Record
@@ -221,7 +221,7 @@ func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
 }
 
 func TestBaggagePropertyValidationAndBudget(t *testing.T) {
-	p := mtel.Propagation()
+	p := mtel.Propagator{}
 	ctx := p.Extract(t.Context(), []string{"a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue", "a=2,b=3;"})
 	if got := p.Inject(ctx, nil); got != "a=2,b=2;flag;k=v" {
 		t.Fatal(got)

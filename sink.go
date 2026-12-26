@@ -12,7 +12,6 @@ import (
 )
 
 type Sink interface {
-	Enabled(name string) bool
 	Emit(context.Context, Record) error
 }
 
@@ -28,15 +27,6 @@ type multiSink []Sink
 
 func MultiSink(sinks ...Sink) Sink {
 	return multiSink(slices.Clone(sinks))
-}
-
-func (s multiSink) Enabled(name string) bool {
-	for _, next := range s {
-		if next.Enabled(name) {
-			return true
-		}
-	}
-	return false
 }
 
 func selectSink(sink Sink, name string) Sink {
@@ -65,9 +55,10 @@ func selectSink(sink Sink, name string) Sink {
 			return SinkFunc(selected.emit)
 		}
 	default:
-		if s.Enabled(name) {
-			return s
+		if gate, ok := s.(interface{ Enabled(string) bool }); ok && !gate.Enabled(name) {
+			return nil
 		}
+		return s
 	}
 	return nil
 }
@@ -161,10 +152,6 @@ type nameFilterSink struct {
 
 func NameFilterSink(next Sink, accepts func(string) bool) Sink {
 	return nameFilterSink{next, accepts}
-}
-
-func (s nameFilterSink) Enabled(name string) bool {
-	return s.accepts(name) && s.Sink.Enabled(name)
 }
 
 func (s nameFilterSink) Emit(ctx context.Context, r Record) error {

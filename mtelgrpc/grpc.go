@@ -50,7 +50,7 @@ func (handler) HandleRPC(context.Context, stats.RPCStats)                       
 
 func propagation(options []mtel.Propagator) mtel.Propagator {
 	if len(options) == 0 {
-		return mtel.Propagation()
+		return mtel.Propagator{}
 	}
 	if len(options) > 1 {
 		panic("expected at most one propagator")

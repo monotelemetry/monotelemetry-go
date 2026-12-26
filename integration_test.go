@@ -91,7 +91,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	defer receiver.Close()
 	sink := httpSink(t, receiver.URL, otlploghttp.WithHTTPClient(receiver.Client()), otlploghttp.WithHeaders(map[string]string{"X-Tenant": "app"}))
 	service := mtel.New(mtel.Fields{"service": "monitor", "env": "test", "priority": "node"}, sink)
-	p := mtel.Propagation()
+	p := mtel.Propagator{}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		}
 	}), p))
 	defer gateway.Close()
-	client := &http.Client{Transport: mtelhttp.Transport(nil, mtel.Propagation()), Timeout: 10 * time.Second}
+	client := &http.Client{Transport: mtelhttp.Transport(nil), Timeout: 10 * time.Second}
 	ctx := mtel.With(t.Context(), "note", note)
 	ctx = mtel.With(ctx, "tenant_id", "T42")
 	var wg sync.WaitGroup
@@ -192,7 +192,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 func TestHTTPRedirectsAndJSON(t *testing.T) {
 	var out bytes.Buffer
 	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.JSON(&out))
-	p := mtel.Propagation()
+	p := mtel.Propagator{}
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receiver.Event(r.Context(), "request.received", nil)
 	}), p))
@@ -286,7 +286,7 @@ func TestGRPCCollector(t *testing.T) {
 	}))
 	go server.Serve(listener)
 	defer server.Stop()
-	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler(mtel.Propagation())))
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler()))
 	if err != nil {
 		t.Fatal(err)
 	}
