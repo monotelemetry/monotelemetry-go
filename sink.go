@@ -29,14 +29,14 @@ func MultiSink(sinks ...Sink) Sink {
 
 func selectSink(sink Sink, name string) Sink {
 	switch s := sink.(type) {
-	case nameFilterSink:
+	case nameFilter:
 		if !s.accepts(name) {
 			return nil
 		}
 		return selectSink(s.Sink, name)
-	case filterSink:
+	case eventFilter:
 		if next := selectSink(s.Sink, name); next != nil {
-			return filterSink{next, s.accepts}
+			return eventFilter{next, s.accepts}
 		}
 	case traceIDSink:
 		if next := selectSink(s.Sink, name); next != nil {
@@ -143,32 +143,32 @@ func cloneValue(v reflect.Value, copies map[containerID]reflect.Value) reflect.V
 	}
 }
 
-type nameFilterSink struct {
+type nameFilter struct {
 	Sink
 	accepts func(string) bool
 }
 
-func NameFilterSink(next Sink, accepts func(string) bool) Sink {
-	return nameFilterSink{next, accepts}
+func FilterByName(next Sink, accepts func(string) bool) Sink {
+	return nameFilter{next, accepts}
 }
 
-func (s nameFilterSink) Emit(ctx context.Context, r Record) error {
+func (s nameFilter) Emit(ctx context.Context, r Record) error {
 	if !s.accepts(r.Name) {
 		return nil
 	}
 	return s.Sink.Emit(ctx, r)
 }
 
-type filterSink struct {
+type eventFilter struct {
 	Sink
 	accepts func(Record) bool
 }
 
-func FilterSink(next Sink, accepts func(Record) bool) Sink {
-	return filterSink{next, accepts}
+func FilterByEvent(next Sink, accepts func(Record) bool) Sink {
+	return eventFilter{next, accepts}
 }
 
-func (s filterSink) Emit(ctx context.Context, r Record) error {
+func (s eventFilter) Emit(ctx context.Context, r Record) error {
 	if !s.accepts(r) {
 		return nil
 	}
@@ -197,10 +197,10 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 				visit(child)
 			}
 			return
-		case nameFilterSink:
+		case nameFilter:
 			visit(sink.Sink)
 			return
-		case filterSink:
+		case eventFilter:
 			visit(sink.Sink)
 			return
 		case traceIDSink:

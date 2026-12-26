@@ -191,7 +191,9 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 
 func TestHTTPRedirectsAndJSON(t *testing.T) {
 	var out bytes.Buffer
-	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.JSON(&out))
+	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+		return json.NewEncoder(&out).Encode(r)
+	}))
 	p := mtel.Propagator{}
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receiver.Event(r.Context(), "request.received", nil)
@@ -411,20 +413,18 @@ func TestCommentsAcrossServices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
-	d := json.NewDecoder(bytes.NewReader(output))
-	for _, service := range []struct{ name, event string }{{"comments", "comment.posted"}, {"notifications", "notification.sent"}} {
-		var r mtel.Record
-		if err := d.Decode(&r); err != nil {
-			t.Fatal(err)
-		}
-		if r.Name != service.event || r.Source["service"] != service.name || r.Context["user_id"] != "U7" || r.Context["post_id"] != "P42" || r.Context["comment_id"] != "C9" {
-			t.Fatal(r)
-		}
-		if r.Name == "notification.sent" && (len(r.Body) != 1 || r.Body["recipient_id"] != "U2") {
-			t.Fatal(r.Body)
-		}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) != 2 {
+		t.Fatal(string(output))
 	}
-	if d.Decode(new(mtel.Record)) != io.EOF {
-		t.Fatal("unexpected additional output")
+	for i, want := range [][]string{
+		{"EVENT comment.posted", "service=\"comments\"", "characters=128", "mentions=2"},
+		{"EVENT notification.sent", "service=\"notifications\"", "recipient_id=\"U2\""},
+	} {
+		for _, field := range append(want, "user_id=\"U7\"", "post_id=\"P42\"", "comment_id=\"C9\"") {
+			if !strings.Contains(lines[i], field) {
+				t.Fatalf("missing %s in %s", field, lines[i])
+			}
+		}
 	}
 }

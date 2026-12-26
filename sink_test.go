@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 )
 
 func TestDefaultOnce(t *testing.T) {
@@ -14,9 +17,15 @@ func TestDefaultOnce(t *testing.T) {
 		events = append(events, r.Source["service"].(string))
 		return nil
 	})
-	first := New(Fields{"service": "default"}, sink)
+	if Init("missing", nil) == nil || Default() != nil {
+		t.Fatal("a missing sink must not install a default emitter")
+	}
+	if err := Init("default", sink); err != nil {
+		t.Fatal(err)
+	}
+	first := Default()
 	second := New(Fields{"service": "local"}, sink)
-	if SetDefault(nil) == nil || SetDefault(first) != nil || SetDefault(second) == nil || Default() != first {
+	if SetDefault(nil) == nil || Init("another", sink) == nil || SetDefault(second) == nil || Default() != first {
 		t.Fatal("default must be initialized exactly once")
 	}
 	local := WithEmitter(t.Context(), second)
@@ -40,18 +49,18 @@ func TestMultiSinkAndFilters(t *testing.T) {
 	})
 	failure := errors.New("write failed")
 	gate := func(name string) bool { return name == "comment.posted" }
-	selected := FilterSink(sink, func(r Record) bool {
+	selected := FilterByEvent(sink, func(r Record) bool {
 		return r.Context["user_id"] == "U7" && r.Source["service"] == "comments" && r.Body["mentions"] == 1
 	})
 	composite := MultiSink(
-		TraceIdSink(NameFilterSink(SinkFunc(func(_ context.Context, r Record) error {
+		TraceIdSink(FilterByName(SinkFunc(func(_ context.Context, r Record) error {
 			delete(r.Context, "user_id")
 			delete(r.Source, "service")
 			delete(r.Body, "mentions")
 			return failure
 		}), gate)),
-		NameFilterSink(selected, gate),
-		NameFilterSink(sink, func(name string) bool { return name == "notification.sent" }),
+		FilterByName(selected, gate),
+		FilterByName(sink, func(name string) bool { return name == "notification.sent" }),
 	)
 	e := New(Fields{"service": "comments"}, composite)
 	ctx := With(t.Context(), "user_id", "U7")
@@ -90,5 +99,25 @@ func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 	app.Event(t.Context(), "order.created", body)
 	if err := check.Emit(t.Context(), Record{Source: source, Body: body}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTerminalDistinguishesLogSeverityFromEventFields(t *testing.T) {
+	record := Record{
+		Name:    "comment.posted",
+		Body:    Fields{"level": "user", "note": "a\nb"},
+		Source:  Fields{"service": "comments", "component": "api"},
+		Context: map[string]string{"post_id": "P42"},
+	}
+	sink := TerminalSink{}
+	line := sink.line(t.Context(), record, false)
+	if !strings.HasSuffix(line, " EVENT comment.posted level=\"user\" note=\"a\\nb\" component=\"api\" post_id=\"P42\"\n") {
+		t.Fatal(line)
+	}
+	sink.ShowSource = true
+	ctx := context.WithValue(t.Context(), bridge.LogKey{}, bridge.Log{Overrides: map[string]string{"level": "warn"}})
+	line = sink.line(ctx, record, true)
+	if !strings.Contains(line, "\x1b[33mWARN \x1b[0m comment.posted level=\"user\"") || !strings.Contains(line, "service=\"comments\"") {
+		t.Fatal(line)
 	}
 }

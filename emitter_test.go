@@ -81,7 +81,9 @@ func TestScopedAdapterEmitters(t *testing.T) {
 
 func TestEnvelopeFieldOrder(t *testing.T) {
 	var buf bytes.Buffer
-	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.JSON(&buf))
+	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+		return json.NewEncoder(&buf).Encode(r)
+	}))
 	ctx := mtel.With(t.Context(), "order_id", "ord_42")
 	app.Event(ctx, "order.created", mtel.Fields{"items": 3})
 	dec := json.NewDecoder(&buf)
@@ -126,11 +128,11 @@ func TestFilteredDestinations(t *testing.T) {
 	var calls, writes int
 	dst := &destination{SinkFunc: func(context.Context, mtel.Record) error { writes++; return nil }}
 	failed := &destination{SinkFunc: func(context.Context, mtel.Record) error { return nil }, err: io.ErrClosedPipe}
-	selected := mtel.NameFilterSink(dst, func(string) bool { calls++; return calls%2 == 1 })
+	selected := mtel.FilterByName(dst, func(string) bool { calls++; return calls%2 == 1 })
 	app := mtel.New(nil, mtel.TraceIdSink(mtel.MultiSink(
 		failed,
-		mtel.FilterSink(mtel.MultiSink(selected), func(mtel.Record) bool { return true }),
-		mtel.NameFilterSink(dst, func(string) bool { return false }),
+		mtel.FilterByEvent(mtel.MultiSink(selected), func(mtel.Record) bool { return true }),
+		mtel.FilterByName(dst, func(string) bool { return false }),
 	)))
 	for range 6 {
 		app.Event(t.Context(), "file.saved", nil)

@@ -5,11 +5,9 @@ import (
 	"encoding"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"reflect"
 	"runtime"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +31,10 @@ type Emitter struct {
 
 var current atomic.Pointer[Emitter]
 
+func Init(service string, sink Sink) error {
+	return SetDefault(New(Fields{"service": service}, sink))
+}
+
 func Default() *Emitter {
 	return current.Load()
 }
@@ -40,6 +42,9 @@ func Default() *Emitter {
 func SetDefault(e *Emitter) error {
 	if e == nil {
 		return errors.New("mtel: default emitter cannot be nil")
+	}
+	if e.sink == nil {
+		return errors.New("mtel: default emitter requires a sink")
 	}
 	if !current.CompareAndSwap(nil, e) {
 		return errors.New("mtel: default emitter already initialized")
@@ -49,16 +54,6 @@ func SetDefault(e *Emitter) error {
 
 func New(source Fields, sink Sink) *Emitter {
 	return &Emitter{source: maps.Clone(source), sink: sink}
-}
-
-func JSON(w io.Writer) SinkFunc {
-	var mu sync.Mutex
-	enc := json.NewEncoder(w)
-	return func(_ context.Context, r Record) error {
-		mu.Lock()
-		defer mu.Unlock()
-		return enc.Encode(r)
-	}
 }
 
 type emitterKey struct{}

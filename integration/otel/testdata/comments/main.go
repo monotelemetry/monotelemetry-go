@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	var sink mtel.Sink = mtel.JSON(os.Stdout)
+	var sink mtel.Sink = mtel.TerminalSink{ShowSource: true}
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
 		exporter, err := otlploghttp.New(context.Background())
 		if err != nil {
