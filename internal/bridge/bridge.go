@@ -10,6 +10,7 @@ import (
 )
 
 type Suppress struct{}
+type NativeEvent struct{}
 type FieldsKey struct{}
 type FunctionKey struct{}
 type LogKey struct{}

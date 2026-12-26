@@ -28,8 +28,10 @@ type Record struct {
 }
 
 type Emitter struct {
-	source Fields
-	sink   Sink
+	source  Fields
+	sink    Sink
+	mu      sync.Mutex
+	pending *sinkError
 }
 
 var current atomic.Pointer[Emitter]
@@ -149,7 +151,15 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 			body[key] = v.Error()
 		}
 	}
-	_ = e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true)
+	ctx = context.WithValue(ctx, bridge.Suppress{}, bridge.NativeEvent{})
+	if err := e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true); err != nil {
+		e.mu.Lock()
+		if e.pending == nil {
+			e.pending = &sinkError{cause: err}
+		}
+		e.pending.count++
+		e.mu.Unlock()
+	}
 }
 
 func (e *Emitter) Capture(ctx context.Context, r Record) error {
@@ -158,7 +168,7 @@ func (e *Emitter) Capture(ctx context.Context, r Record) error {
 		return nil
 	}
 	generated := ctx.Value(bridge.LogKey{}) != nil || ctx.Value(bridge.SpanKey{}) != nil
-	return e.capture(ctx, sink, r, generated)
+	return e.capture(context.WithValue(ctx, bridge.Suppress{}, true), sink, r, generated)
 }
 
 func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bool) error {
@@ -182,5 +192,5 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	return sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
+	return sink.Emit(ctx, r)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/monotelemetry/monotelemetry-go/mtelslog"
 	"github.com/monotelemetry/monotelemetry-go/mtelzap"
 	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
+	"github.com/monotelemetry/monotelemetry-go/scopedb"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/zap"
 )
@@ -141,5 +142,57 @@ func TestFilteredDestinations(t *testing.T) {
 	}
 	if dst.flushes != 1 || dst.stops != 1 || failed.flushes != 1 || failed.stops != 1 {
 		t.Fatal("expected one flush and shutdown per destination")
+	}
+}
+
+func TestEventReportsSinkErrorsWhenDrained(t *testing.T) {
+	ctx := t.Context()
+	failed := errors.New("private sink details")
+	var saved []string
+	bad := mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+		if r.Name == "bad" {
+			return failed
+		}
+		return nil
+	})
+	good := mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+		saved = append(saved, r.Name)
+		return nil
+	})
+	app := mtel.New(nil, mtel.TraceIdSink(mtel.MultiSink(bad, good)))
+	app.Event(ctx, "bad", nil)
+	app.Event(ctx, "ok", nil)
+	if err := app.Flush(ctx); !errors.Is(err, failed) || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected flush error: %v", err)
+	}
+	if err := app.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app.Event(ctx, "bad", nil)
+	if err := app.Shutdown(ctx); !errors.Is(err, failed) {
+		t.Fatalf("missing error during shutdown: %v", err)
+	}
+	if !slices.Equal(saved, []string{"bad", "ok", "bad"}) {
+		t.Fatal(saved)
+	}
+}
+
+func TestMixedDatabaseErrorsReportedOnce(t *testing.T) {
+	sink, err := scopedb.New(func(_ context.Context, _ []byte) (int, error) {
+		return 0, context.DeadlineExceeded
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := mtel.New(nil, sink)
+	ctx := t.Context()
+	app.Event(ctx, "invalid", mtel.Fields{"data": make(chan int)})
+	app.Event(ctx, "valid", nil)
+	err = app.Flush(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "invalid or oversized event (events: 1)") || !strings.Contains(err.Error(), "write timed out (events: 1)") {
+		t.Fatalf("unexpected report: %v", err)
+	}
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -145,10 +145,10 @@ func TestAppend(t *testing.T) {
 	emitter.Event(t.Context(), "empty", nil)
 	emitter.Event(ctx, "canceled", nil)
 	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()})
-	if err := sink.Flush(t.Context()); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "unconfirmed events: 2") {
+	if err := sink.Flush(t.Context()); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "context canceled or expired (events: 1)") || !strings.Contains(err.Error(), "invalid or oversized event (events: 1)") {
 		t.Fatalf("missing rejected events: %v", err)
 	}
-	if err := sink.Shutdown(t.Context()); err != nil {
+	if err := emitter.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(batches) != 1 {
@@ -265,7 +265,7 @@ func TestSlowAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	unblock()
-	if err := e.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "unconfirmed events: 2048") || delivered.Load() != 2049 {
+	if err := e.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "queue full (events: 2048)") || delivered.Load() != 2049 {
 		t.Fatalf("delivered %d rows, error %v", delivered.Load(), err)
 	}
 }

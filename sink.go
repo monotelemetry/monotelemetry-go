@@ -3,9 +3,12 @@ package mtel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+
+	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 )
 
 type Sink interface {
@@ -232,5 +235,28 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) error {
 		}
 		return nil
 	}
-	return visit(e.sink)
+	ctx = context.WithValue(ctx, bridge.Suppress{}, true)
+	err := visit(e.sink)
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	e.mu.Lock()
+	pending := e.pending
+	e.pending = nil
+	e.mu.Unlock()
+	if pending == nil || errors.Is(err, pending.cause) {
+		return err
+	}
+	return errors.Join(err, pending)
 }
+
+type sinkError struct {
+	cause error
+	count int
+}
+
+func (e *sinkError) Error() string {
+	return fmt.Sprintf("mtel: sink write failed (events: %d)", e.count)
+}
+
+func (e *sinkError) Unwrap() error { return e.cause }

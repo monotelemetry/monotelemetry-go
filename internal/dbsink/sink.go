@@ -27,11 +27,12 @@ func (b Batch) NDJSON() []byte {
 type writeError struct {
 	backend string
 	cause   error
+	reason  string
 	count   int
 }
 
 func (e *writeError) Error() string {
-	return fmt.Sprintf("%s: delivery failed (unconfirmed events: %d)", e.backend, e.count)
+	return fmt.Sprintf("%s: %s (events: %d)", e.backend, e.reason, e.count)
 }
 
 func (e *writeError) Unwrap() error {
@@ -47,7 +48,7 @@ type Sink struct {
 	mu       sync.Mutex
 	closed   bool
 	buffered int
-	err      *writeError
+	failures []*writeError
 }
 
 type barrier struct {
@@ -81,7 +82,17 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
 		if err != nil {
 			s.mu.Lock()
 			if !s.closed {
-				s.recordFailure(err, 1)
+				reason := "invalid or oversized event"
+				switch err {
+				case errFull:
+					reason = "queue full"
+				case context.Canceled, context.DeadlineExceeded:
+					reason = "context canceled or expired"
+				}
+				s.recordFailure(err, reason, 1)
+				if _, native := ctx.Value(bridge.Suppress{}).(bridge.NativeEvent); native {
+					err = nil
+				}
 			}
 			s.mu.Unlock()
 		}
@@ -175,18 +186,22 @@ func (s *Sink) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (s *Sink) recordFailure(err error, count int) {
-	if s.err == nil {
-		s.err = &writeError{backend: s.backend, cause: err}
+func (s *Sink) recordFailure(err error, reason string, count int) {
+	for _, failure := range s.failures {
+		if failure.reason == reason {
+			failure.count += count
+			return
+		}
 	}
-	s.err.count += count
+	s.failures = append(s.failures, &writeError{backend: s.backend, cause: err, reason: reason, count: count})
 }
 
 func (s *Sink) failure() error {
-	if s.err != nil {
-		return s.err
+	var errs []error
+	for _, failure := range s.failures {
+		errs = append(errs, failure)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Sink) run(write func(context.Context, Batch) error) {
@@ -205,7 +220,14 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		cancel()
 		s.mu.Lock()
 		if err != nil {
-			s.recordFailure(err, len(rows))
+			reason := "write unconfirmed"
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				reason = "write timed out"
+			case errors.Is(err, context.Canceled):
+				reason = "write canceled"
+			}
+			s.recordFailure(err, reason, len(rows))
 		}
 		s.buffered -= size
 		s.mu.Unlock()
@@ -244,7 +266,7 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 			s.mu.Lock()
 			select {
 			case b.result <- s.failure():
-				s.err = nil
+				s.failures = nil
 			case <-b.canceled:
 			}
 			s.mu.Unlock()
