@@ -143,10 +143,10 @@ func TestAppend(t *testing.T) {
 	nested[0] = false
 	row.Context["user_id"] = "changed"
 	emitter.Event(t.Context(), "empty", nil)
-	emitter.Event(ctx, "canceled", nil)
+	emitter.Event(ctx, "request.canceled", nil)
 	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()})
-	if err := sink.Flush(t.Context()); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "context canceled or expired (events: 1)") || !strings.Contains(err.Error(), "invalid or oversized event (events: 1)") {
-		t.Fatalf("missing rejected events: %v", err)
+	if err := sink.Flush(t.Context()); err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "invalid or oversized event (events: 1)") {
+		t.Fatalf("expected only the invalid event to be rejected, got %v", err)
 	}
 	if err := emitter.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -163,8 +163,11 @@ func TestAppend(t *testing.T) {
 			"count":  json.Number("9223372036854775807"), "note": "a\nb",
 		},
 	}
-	if len(rows) != 2 || !reflect.DeepEqual(rows[0], want) || rows[1].Name != "empty" || rows[1].Body == nil || rows[1].Context == nil {
+	if len(rows) != 3 || !reflect.DeepEqual(rows[0], want) || rows[1].Name != "empty" || rows[1].Body == nil || rows[1].Context == nil {
 		t.Fatalf("unexpected rows %#v", rows)
+	}
+	if rows[2].Name != "request.canceled" || rows[2].Context["post_id"] != "P1" {
+		t.Fatalf("lost the canceled request context: %#v", rows[2])
 	}
 }
 

@@ -81,11 +81,8 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
 			s.mu.Lock()
 			if !s.closed {
 				reason := "invalid or oversized event"
-				switch err {
-				case errFull:
+				if err == errFull {
 					reason = "queue full"
-				case context.Canceled, context.DeadlineExceeded:
-					reason = "context canceled or expired"
 				}
 				s.recordFailure(err, reason, 1)
 				if _, native := ctx.Value(bridge.Suppress{}).(bridge.NativeEvent); native {
@@ -95,9 +92,6 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
 			s.mu.Unlock()
 		}
 	}()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -127,9 +121,6 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
 	defer s.mu.Unlock()
 	if s.closed {
 		return errClosed
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	if s.buffered+len(row)+1 > maxQueueBytes {
 		return errFull
