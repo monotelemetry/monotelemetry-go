@@ -6,11 +6,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 )
 
 type Suppress struct{}
-type NativeEvent struct{}
 type FieldsKey struct{}
 type FunctionKey struct{}
 type LogKey struct{}
@@ -34,19 +32,6 @@ type Span struct {
 	DroppedAttributes int
 }
 
-var traceID atomic.Pointer[func(context.Context) string]
-
-func RegisterTraceID(resolve func(context.Context) string) {
-	traceID.Store(&resolve)
-}
-
-func ActiveTraceID(ctx context.Context) string {
-	if resolve := traceID.Load(); resolve != nil {
-		return (*resolve)(ctx)
-	}
-	return ""
-}
-
 func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]any) {
 	if pc == 0 {
 		return ctx, nil
@@ -54,7 +39,7 @@ func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]any) {
 	source := make(map[string]any, 2)
 	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
 	if frame.File != "" {
-		source["location"] = filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
+		source["code_location"] = filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
 	}
 	if path := frame.Function; path != "" {
 		pkg, _, _ := strings.Cut(path[strings.LastIndexByte(path, '/')+1:], ".")

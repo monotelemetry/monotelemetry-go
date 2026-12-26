@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
-	_ "github.com/monotelemetry/monotelemetry-go/opentelemetry/tracecontext"
+	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
 	"github.com/monotelemetry/monotelemetry-go/scopedb"
 	driver "github.com/scopedb/goscopedb"
 	"go.opentelemetry.io/otel/trace"
@@ -85,7 +85,7 @@ func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) *s
 		t.Error("recursive export")
 		return nil
 	}))
-	t.Cleanup(func() { _ = sink.Shutdown(context.Background()) })
+	t.Cleanup(func() { sink.Shutdown(context.Background()) })
 	return sink
 }
 
@@ -105,9 +105,7 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 	for _, current := range []context.Context{ctx, mtel.With(ctx, "trace_id", "own"), t.Context()} {
 		emitter.Event(current, "comment.posted", nil)
 	}
-	if err := sink.Shutdown(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	sink.Shutdown(t.Context())
 	close(received)
 	for _, want := range []map[string]string{
 		{"trace_id": span.TraceID().String()},
@@ -132,31 +130,25 @@ func TestAppend(t *testing.T) {
 	stamp := time.Date(2026, 12, 1, 15, 0, 0, 123456789, time.FixedZone("local", 8*3600))
 	nested := []any{true, nil, -2, uint64(math.MaxUint64)}
 	row := mtel.Record{
-		Time: stamp, Name: "comment.posted", Source: mtel.Fields{"version": "v1"},
+		Time: stamp, Name: "comment.posted", Source: mtel.Fields{"service_version": "v1"},
 		Context: map[string]string{"user_id": "U1"},
 		Body:    mtel.Fields{"nested": map[string]any{"items": nested}, "count": int64(math.MaxInt64), "note": "a\nb"},
 	}
-	if err := emitter.Capture(ctx, row); err != nil {
-		t.Fatal(err)
-	}
+	emitter.Capture(ctx, row)
 	cancel()
 	nested[0] = false
 	row.Context["user_id"] = "changed"
 	emitter.Event(t.Context(), "empty", nil)
 	emitter.Event(ctx, "request.canceled", nil)
 	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()})
-	if err := sink.Flush(t.Context()); err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "invalid or oversized event (events: 1)") {
-		t.Fatalf("expected only the invalid event to be rejected, got %v", err)
-	}
-	if err := emitter.Shutdown(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	sink.Flush(t.Context())
+	emitter.Shutdown(t.Context())
 	if len(batches) != 1 {
 		t.Fatalf("got %d batches", len(batches))
 	}
 	rows := <-batches
 	want := mtel.Record{
-		Time: stamp.UTC(), Name: "comment.posted", Source: mtel.Fields{"service": "comments", "version": "v1"},
+		Time: stamp.UTC(), Name: "comment.posted", Source: mtel.Fields{"service": "comments", "service_version": "v1"},
 		Context: map[string]string{"user_id": "U1", "post_id": "P1"},
 		Body: mtel.Fields{
 			"nested": map[string]any{"items": []any{true, nil, json.Number("-2"), "18446744073709551615"}},
@@ -172,6 +164,14 @@ func TestAppend(t *testing.T) {
 }
 
 func TestFailedAppend(t *testing.T) {
+	if msg, parent := testutil.RunIsolated(t); parent {
+
+		if !strings.Contains(msg, "batch write failed") || !strings.Contains(msg, "sink is closed") || strings.Contains(msg, "fake-local-key") {
+			t.Fatalf("unexpected diagnostics %q", msg)
+		}
+		return
+	}
+
 	started := make(chan struct{})
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -195,38 +195,43 @@ func TestFailedAppend(t *testing.T) {
 	e.Event(ctx, "missing", nil)
 	wait, cancel := context.WithCancel(ctx)
 	defer cancel()
-	result := make(chan error, 1)
-	go func() { result <- sink.Flush(wait) }()
+	result := make(chan struct{})
+	go func() { sink.Flush(wait); close(result) }()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("append did not start")
 	}
 	cancel()
-	if err := <-result; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	select {
+	case <-result:
+	case <-time.After(3 * time.Second):
+		t.Fatal("flush ignored cancellation")
 	}
 	unblock()
-	err := sink.Flush(ctx)
-	var api *driver.Error
-	if !errors.As(err, &api) || api.HTTPStatus != http.StatusNotFound || strings.Contains(err.Error(), "fake-local-key") {
-		t.Fatal("missing or unsafe append error")
-	}
+	sink.Flush(ctx)
 	e.Event(ctx, "valid", nil)
-	if err := sink.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
+	sink.Flush(ctx)
 	e.Event(ctx, "mismatch", nil)
-	if sink.Shutdown(ctx) == nil || sink.Shutdown(ctx) == nil || calls.Load() != 3 {
-		t.Fatal("lost failure or replayed append")
-	}
+	sink.Shutdown(ctx)
+	sink.Shutdown(ctx)
 	e.Event(ctx, "late", nil)
-	if e.Capture(ctx, mtel.Record{Name: "late"}) == nil || sink.Flush(ctx) == nil {
-		t.Fatal("sink still open")
+	e.Capture(ctx, mtel.Record{Name: "late"})
+	sink.Flush(ctx)
+	if calls.Load() != 3 {
+		t.Fatal("unexpected append")
 	}
 }
 
 func TestSlowAppend(t *testing.T) {
+	if msg, parent := testutil.RunIsolated(t); parent {
+
+		if strings.Count(msg, "queue is full") != 1 || !strings.Contains(msg, "deadline exceeded") {
+			t.Fatalf("unexpected diagnostics %q", msg)
+		}
+		return
+	}
+
 	started := make(chan struct{})
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -261,14 +266,11 @@ func TestSlowAppend(t *testing.T) {
 	producers.Wait()
 	wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if err := e.Flush(wait); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
-	if err := e.Shutdown(wait); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
+	e.Flush(wait)
+	e.Shutdown(wait)
 	unblock()
-	if err := e.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "queue full (events: 2048)") || delivered.Load() != 2049 {
-		t.Fatalf("delivered %d rows, error %v", delivered.Load(), err)
+	e.Shutdown(ctx)
+	if delivered.Load() != 2049 {
+		t.Fatalf("got %d rows", delivered.Load())
 	}
 }

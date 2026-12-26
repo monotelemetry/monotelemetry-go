@@ -17,7 +17,7 @@ func New[T any](appendNDJSON func(context.Context, []byte) (T, error)) (*Sink, e
 	if appendNDJSON == nil {
 		return nil, errors.New("scopedb: missing table append method")
 	}
-	return dbsink.New("scopedb", func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New("ScopeDB", func(ctx context.Context, rows dbsink.Batch) error {
 		for i, row := range rows {
 			if !largeNumber.Match(row) {
 				continue

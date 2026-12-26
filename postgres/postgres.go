@@ -27,7 +27,7 @@ func New(db *sql.DB, table string) (*Sink, error) {
 	query := `INSERT INTO ` + target + ` (time, name, body, source, context)
 SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
   time timestamptz, name text, body jsonb, source jsonb, context jsonb)`
-	return dbsink.Insert("postgres", db, query, validate), nil
+	return dbsink.Insert("PostgreSQL", db, query, validate), nil
 }
 
 func validate(row []byte) error {

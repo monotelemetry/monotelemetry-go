@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"os"
 	"reflect"
 	"runtime"
 	"sync"
@@ -28,17 +27,11 @@ type Record struct {
 }
 
 type Emitter struct {
-	source  Fields
-	sink    Sink
-	mu      sync.Mutex
-	pending *sinkError
+	source Fields
+	sink   Sink
 }
 
 var current atomic.Pointer[Emitter]
-
-func Init(service string) error {
-	return SetDefault(New(Fields{"service": service}, JSON(os.Stdout)))
-}
 
 func Default() *Emitter {
 	return current.Load()
@@ -151,27 +144,19 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 			body[key] = v.Error()
 		}
 	}
-	ctx = context.WithValue(ctx, bridge.Suppress{}, bridge.NativeEvent{})
-	if err := e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true); err != nil {
-		e.mu.Lock()
-		if e.pending == nil {
-			e.pending = &sinkError{cause: err}
-		}
-		e.pending.count++
-		e.mu.Unlock()
-	}
+	e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true)
 }
 
-func (e *Emitter) Capture(ctx context.Context, r Record) error {
+func (e *Emitter) Capture(ctx context.Context, r Record) {
 	sink := e.selectSink(ctx, r.Name)
 	if sink == nil {
-		return nil
+		return
 	}
 	generated := ctx.Value(bridge.LogKey{}) != nil || ctx.Value(bridge.SpanKey{}) != nil
-	return e.capture(context.WithValue(ctx, bridge.Suppress{}, true), sink, r, generated)
+	e.capture(ctx, sink, r, generated)
 }
 
-func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bool) error {
+func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bool) {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -192,5 +177,7 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	return sink.Emit(ctx, r)
+	if err := sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r); err != nil {
+		bridge.Warn("sink could not write an event")
+	}
 }

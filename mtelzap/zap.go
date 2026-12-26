@@ -73,7 +73,8 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 			}
 		}
 	}
-	return native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
+	native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
+	return nil
 }
 
 func (core) Sync() error { return nil }

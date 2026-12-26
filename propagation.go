@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type remoteTrace struct {
@@ -76,7 +76,7 @@ func (p Propagator) InjectTrace(ctx context.Context) (parent, state string) {
 		return "", ""
 	}
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
-	if remote.parent != "" && bridge.ActiveTraceID(ctx) != "" {
+	if remote.parent != "" && trace.SpanContextFromContext(ctx).IsValid() {
 		return "", ""
 	}
 	return remote.parent, remote.state
@@ -90,8 +90,10 @@ func (s traceIDSink) Emit(ctx context.Context, record Record) error {
 	if _, exists := record.Context["trace_id"]; exists {
 		return s.Sink.Emit(ctx, record)
 	}
-	id := bridge.ActiveTraceID(ctx)
-	if id == "" {
+	var id string
+	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
+		id = span.TraceID().String()
+	} else {
 		remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
 		if remote.parent == "" {
 			return s.Sink.Emit(ctx, record)

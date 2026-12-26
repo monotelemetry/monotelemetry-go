@@ -9,7 +9,6 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
-	_ "github.com/monotelemetry/monotelemetry-go/opentelemetry/tracecontext"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -36,7 +35,7 @@ func (f *Fields) Field(path []string, key string, err error) bool {
 	return false
 }
 
-func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, level, message string, body mtel.Fields) error {
+func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, pc uintptr, level, message string, body mtel.Fields) {
 	if emitter == nil {
 		emitter = mtel.EmitterFromContext(ctx)
 	}
@@ -91,5 +90,5 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 		}
 	}
 	ctx, source := bridge.Caller(ctx, pc)
-	return emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
+	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
 }

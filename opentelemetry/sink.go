@@ -22,10 +22,18 @@ import (
 )
 
 var aliases = map[string]string{
-	"service": "service.name", "version": "service.version", "instance_id": "service.instance.id",
-	"region": "cloud.region", "env": "deployment.environment.name", "zone": "cloud.availability_zone",
-	"host": "host.name", "process_id": "process.pid", "cluster": "k8s.cluster.name",
-	"namespace": "k8s.namespace.name", "pod": "k8s.pod.name", "container": "k8s.container.name",
+	"service":                 "service.name",
+	"service_version":         "service.version",
+	"service_instance_id":     "service.instance.id",
+	"environment":             "deployment.environment.name",
+	"cloud_region":            "cloud.region",
+	"cloud_availability_zone": "cloud.availability_zone",
+	"host":                    "host.name",
+	"process_id":              "process.pid",
+	"k8s_cluster":             "k8s.cluster.name",
+	"k8s_namespace":           "k8s.namespace.name",
+	"k8s_pod":                 "k8s.pod.name",
+	"k8s_container":           "k8s.container.name",
 }
 
 func codeLocation(location string) (string, int64) {
@@ -54,13 +62,18 @@ type stream struct {
 }
 
 func NewSink(provider log.LoggerProvider) mtel.Sink {
-	s := &stream{provider: provider}
-	return mtel.SinkFunc(s.emit)
+	return &stream{provider: provider}
 }
 
 func NewSinkFromProcessor(processor sdklog.Processor) mtel.Sink {
-	s := &stream{processor: processor}
-	return mtel.SinkFunc(s.emit)
+	return &stream{processor: processor}
+}
+
+func (s *stream) Flush(ctx context.Context) error {
+	if s.processor == nil {
+		return nil
+	}
+	return s.processor.ForceFlush(ctx)
 }
 
 func (s *stream) logger(res *resource.Resource, scope string, span bridge.Span) log.Logger {
@@ -165,7 +178,7 @@ func takeError(fields map[string]any, path []string) (string, bool) {
 	return message, ok
 }
 
-func (s *stream) emit(ctx context.Context, r mtel.Record) error {
+func (s *stream) Emit(ctx context.Context, r mtel.Record) error {
 	var record log.Record
 	record.SetTimestamp(r.Time)
 	record.SetObservedTimestamp(time.Now())
@@ -278,7 +291,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			delete(body, "attributes")
 		}
 	}
-	location, _ := local["location"].(string)
+	location, _ := local["code_location"].(string)
 	if file, line := codeLocation(location); line > 0 {
 		if _, ok := attrs["code.file.path"]; !ok {
 			attrs["code.file.path"] = file
@@ -287,7 +300,7 @@ func (s *stream) emit(ctx context.Context, r mtel.Record) error {
 			attrs["code.line.number"] = line
 		}
 		if attrs["code.file.path"] == file && attrs["code.line.number"] == line {
-			delete(local, "location")
+			delete(local, "code_location")
 		}
 		if fn, ok := ctx.Value(bridge.FunctionKey{}).(string); ok {
 			attrs["code.function.name"] = fn

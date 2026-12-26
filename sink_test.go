@@ -16,7 +16,7 @@ func TestDefaultOnce(t *testing.T) {
 	})
 	first := New(Fields{"service": "default"}, sink)
 	second := New(Fields{"service": "local"}, sink)
-	if SetDefault(nil) == nil || SetDefault(first) != nil || SetDefault(second) == nil || Init("app") == nil || Default() != first {
+	if SetDefault(nil) == nil || SetDefault(first) != nil || SetDefault(second) == nil || Default() != first {
 		t.Fatal("default must be initialized exactly once")
 	}
 	local := WithEmitter(t.Context(), second)
@@ -63,9 +63,9 @@ func TestMultiSinkAndFilters(t *testing.T) {
 	if !slices.Equal(events, []string{"comment.posted", "notification.sent"}) {
 		t.Fatal(events)
 	}
-	err := e.Capture(ctx, Record{Name: "comment.posted"})
-	if !errors.Is(err, failure) {
-		t.Fatalf("capture error %v", err)
+	e.Capture(ctx, Record{Name: "comment.posted", Body: Fields{"mentions": 1}})
+	if !slices.Equal(events, []string{"comment.posted", "notification.sent", "comment.posted"}) {
+		t.Fatal(events)
 	}
 }
 

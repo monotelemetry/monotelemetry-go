@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/monotelemetry/monotelemetry-go"
@@ -24,43 +25,22 @@ func (b Batch) NDJSON() []byte {
 	return data.Bytes()
 }
 
-type writeError struct {
-	backend string
-	cause   error
-	reason  string
-	count   int
-}
-
-func (e *writeError) Error() string {
-	return fmt.Sprintf("%s: %s (events: %d)", e.backend, e.reason, e.count)
-}
-
-func (e *writeError) Unwrap() error {
-	return e.cause
-}
-
 type Sink struct {
 	backend  string
 	validate func([]byte) error
 	queue    chan []byte
-	flush    chan barrier
+	flush    chan chan struct{}
 	done     chan struct{}
 	mu       sync.Mutex
 	closed   bool
 	buffered int
-	failures []*writeError
-}
-
-type barrier struct {
-	result   chan error
-	canceled <-chan struct{}
 }
 
 func New(backend string, write func(context.Context, Batch) error) *Sink {
 	s := &Sink{
 		backend: backend,
 		queue:   make(chan []byte, 2048),
-		flush:   make(chan barrier),
+		flush:   make(chan chan struct{}),
 		done:    make(chan struct{}),
 	}
 	go s.run(write)
@@ -72,26 +52,7 @@ const (
 	maxQueueBytes = 16 << 20
 )
 
-var errClosed = errors.New("mtel: database sink closed")
-var errFull = errors.New("mtel: database queue full")
-
-func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
-	defer func() {
-		if err != nil {
-			s.mu.Lock()
-			if !s.closed {
-				reason := "invalid or oversized event"
-				if err == errFull {
-					reason = "queue full"
-				}
-				s.recordFailure(err, reason, 1)
-				if _, native := ctx.Value(bridge.Suppress{}).(bridge.NativeEvent); native {
-					err = nil
-				}
-			}
-			s.mu.Unlock()
-		}
-	}()
+func (s *Sink) Emit(_ context.Context, r mtel.Record) error {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -106,61 +67,48 @@ func (s *Sink) Emit(ctx context.Context, r mtel.Record) (err error) {
 		r.Body = mtel.Fields{}
 	}
 	row, err := json.Marshal(r)
-	if err != nil {
-		return err
+	if err != nil || len(row)+1 > maxBatchBytes || s.validate != nil && s.validate(row) != nil {
+		bridge.Warn(s.backend + " dropped an invalid or oversized event")
+		return nil
 	}
-	if len(row)+1 > maxBatchBytes {
-		return fmt.Errorf("mtel: encoded database row exceeds %d bytes", maxBatchBytes-1)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		bridge.Warn(s.backend + " dropped an event because the sink is closed")
+		return nil
 	}
-	if s.validate != nil {
-		if err := s.validate(row); err != nil {
-			return err
+	if s.buffered+len(row)+1 <= maxQueueBytes {
+		select {
+		case s.queue <- row:
+			s.buffered += len(row) + 1
+			s.mu.Unlock()
+			return nil
+		default:
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return errClosed
-	}
-	if s.buffered+len(row)+1 > maxQueueBytes {
-		return errFull
-	}
-	select {
-	case s.queue <- row:
-		s.buffered += len(row) + 1
-		return nil
-	default:
-		return errFull
-	}
-}
-
-func (s *Sink) Flush(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	closed := s.closed
 	s.mu.Unlock()
-	if closed {
-		return errClosed
-	}
-	b := barrier{result: make(chan error), canceled: ctx.Done()}
+	bridge.Warn(s.backend + " dropped an event because the queue is full")
+	return nil
+}
+
+func (s *Sink) Flush(ctx context.Context) {
+	done := make(chan struct{})
 	select {
-	case s.flush <- b:
+	case s.flush <- done:
 	case <-s.done:
-		return errClosed
+		return
 	case <-ctx.Done():
-		return ctx.Err()
+		bridge.Warn(s.backend + " stopped waiting for pending writes (" + ctx.Err().Error() + ")")
+		return
 	}
 	select {
-	case err := <-b.result:
-		return err
+	case <-done:
 	case <-ctx.Done():
-		return ctx.Err()
+		bridge.Warn(s.backend + " stopped waiting for pending writes (" + ctx.Err().Error() + ")")
 	}
 }
 
-func (s *Sink) Shutdown(ctx context.Context) error {
+func (s *Sink) Shutdown(ctx context.Context) {
 	s.mu.Lock()
 	if !s.closed {
 		s.closed = true
@@ -169,28 +117,9 @@ func (s *Sink) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 	select {
 	case <-s.done:
-		return s.failure()
 	case <-ctx.Done():
-		return ctx.Err()
+		bridge.Warn(s.backend + " stopped waiting for shutdown (" + ctx.Err().Error() + ")")
 	}
-}
-
-func (s *Sink) recordFailure(err error, reason string, count int) {
-	for _, failure := range s.failures {
-		if failure.reason == reason {
-			failure.count += count
-			return
-		}
-	}
-	s.failures = append(s.failures, &writeError{backend: s.backend, cause: err, reason: reason, count: count})
-}
-
-func (s *Sink) failure() error {
-	var errs []error
-	for _, failure := range s.failures {
-		errs = append(errs, failure)
-	}
-	return errors.Join(errs...)
 }
 
 func writeReason(err error) string {
@@ -200,6 +129,8 @@ func writeReason(err error) string {
 		return "write timed out"
 	case errors.Is(err, context.Canceled):
 		return "write canceled"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
 	case errors.As(err, &state):
 		switch state.SQLState() {
 		case "42P01":
@@ -209,10 +140,12 @@ func writeReason(err error) string {
 		case "42501":
 			return "permission denied, SQLSTATE 42501"
 		}
+	case strings.HasPrefix(err.Error(), "Catalog Error: Table with name ") && strings.Contains(err.Error(), "does not exist"):
+		return "table does not exist"
 	case err.Error() == "sql: database is closed":
 		return "database is closed"
 	}
-	return "write unconfirmed"
+	return ""
 }
 
 func (s *Sink) run(write func(context.Context, Batch) error) {
@@ -229,14 +162,14 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		target, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := write(target, rows)
 		cancel()
-		var reason string
 		if err != nil {
-			reason = writeReason(err)
+			message := s.backend + " batch write failed"
+			if reason := writeReason(err); reason != "" {
+				message += " (" + reason + ")"
+			}
+			bridge.Warn(message)
 		}
 		s.mu.Lock()
-		if err != nil {
-			s.recordFailure(err, reason, len(rows))
-		}
 		s.buffered -= size
 		s.mu.Unlock()
 		clear(rows)
@@ -266,18 +199,12 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 			add(row)
 		case <-timer:
 			flush()
-		case b := <-s.flush:
+		case done := <-s.flush:
 			for range len(s.queue) {
 				add(<-s.queue)
 			}
 			flush()
-			s.mu.Lock()
-			select {
-			case b.result <- s.failure():
-				s.failures = nil
-			case <-b.canceled:
-			}
-			s.mu.Unlock()
+			close(done)
 		}
 	}
 }

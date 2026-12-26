@@ -8,9 +8,13 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/integration/testdata/comments"
+	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
 )
 
 func TestLibraryUsesApplicationEmitter(t *testing.T) {
+	if _, parent := testutil.RunIsolated(t); parent {
+		return
+	}
 	ctx := mtel.With(t.Context(), "post_id", "P42")
 	comments.Post(ctx, "before")
 

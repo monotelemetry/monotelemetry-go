@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
 	"github.com/monotelemetry/monotelemetry-go/mtelslog"
 	"github.com/monotelemetry/monotelemetry-go/mtelzap"
 	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
@@ -27,8 +28,8 @@ func TestScopedEmitter(t *testing.T) {
 			if r.Source["service"] != service || r.Context["file_id"] != "F42" || len(r.Context) != 1 {
 				t.Fatalf("unexpected record: %+v", r)
 			}
-			if !strings.HasPrefix(r.Source["location"].(string), "emitter_test.go:") {
-				t.Fatalf("unexpected location: %v", r.Source["location"])
+			if !strings.HasPrefix(r.Source["code_location"].(string), "emitter_test.go:") {
+				t.Fatalf("unexpected location: %v", r.Source["code_location"])
 			}
 			got = append(got, service+"."+r.Name)
 			mtel.Event(ctx, "recursive", nil)
@@ -137,15 +138,20 @@ func TestFilteredDestinations(t *testing.T) {
 	if calls != 6 || writes != 3 {
 		t.Fatalf("evaluated %d, delivered %d", calls, writes)
 	}
-	if !errors.Is(app.Flush(t.Context()), io.ErrClosedPipe) || !errors.Is(app.Shutdown(t.Context()), io.ErrClosedPipe) {
-		t.Fatal("missing delivery error")
-	}
+	app.Flush(t.Context())
+	app.Shutdown(t.Context())
 	if dst.flushes != 1 || dst.stops != 1 || failed.flushes != 1 || failed.stops != 1 {
 		t.Fatal("expected one flush and shutdown per destination")
 	}
 }
 
-func TestEventReportsSinkErrorsWhenDrained(t *testing.T) {
+func TestEventContinuesAfterSinkFailure(t *testing.T) {
+	if msg, parent := testutil.RunIsolated(t); parent {
+		if strings.Count(msg, "could not write an event") != 1 || strings.Contains(msg, "private") {
+			t.Fatalf("unexpected diagnostics %q", msg)
+		}
+		return
+	}
 	ctx := t.Context()
 	failed := errors.New("private sink details")
 	var saved []string
@@ -162,22 +168,24 @@ func TestEventReportsSinkErrorsWhenDrained(t *testing.T) {
 	app := mtel.New(nil, mtel.TraceIdSink(mtel.MultiSink(bad, good)))
 	app.Event(ctx, "bad", nil)
 	app.Event(ctx, "ok", nil)
-	if err := app.Flush(ctx); !errors.Is(err, failed) || strings.Contains(err.Error(), "private") {
-		t.Fatalf("unexpected flush error: %v", err)
-	}
-	if err := app.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
+	app.Flush(ctx)
+	app.Flush(ctx)
 	app.Event(ctx, "bad", nil)
-	if err := app.Shutdown(ctx); !errors.Is(err, failed) {
-		t.Fatalf("missing error during shutdown: %v", err)
-	}
+	app.Shutdown(ctx)
 	if !slices.Equal(saved, []string{"bad", "ok", "bad"}) {
 		t.Fatal(saved)
 	}
 }
 
 func TestMixedDatabaseErrorsReportedOnce(t *testing.T) {
+	if msg, parent := testutil.RunIsolated(t); parent {
+
+		if strings.Count(msg, "invalid or oversized event") != 1 || strings.Count(msg, "write timed out") != 1 {
+			t.Fatalf("unexpected diagnostics %q", msg)
+		}
+		return
+	}
+
 	sink, err := scopedb.New(func(_ context.Context, _ []byte) (int, error) {
 		return 0, context.DeadlineExceeded
 	})
@@ -188,11 +196,7 @@ func TestMixedDatabaseErrorsReportedOnce(t *testing.T) {
 	ctx := t.Context()
 	app.Event(ctx, "invalid", mtel.Fields{"data": make(chan int)})
 	app.Event(ctx, "valid", nil)
-	err = app.Flush(ctx)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "invalid or oversized event (events: 1)") || !strings.Contains(err.Error(), "write timed out (events: 1)") {
-		t.Fatalf("unexpected report: %v", err)
-	}
-	if err := app.Shutdown(ctx); err != nil {
-		t.Fatal(err)
-	}
+	app.Event(ctx, "invalid", mtel.Fields{"data": make(chan int)})
+	app.Flush(ctx)
+	app.Shutdown(ctx)
 }

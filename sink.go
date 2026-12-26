@@ -2,8 +2,6 @@ package mtel
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -71,17 +69,17 @@ func (s multiSink) Emit(ctx context.Context, r Record) error {
 }
 
 func (s multiSink) emit(ctx context.Context, r Record) error {
-	var failures []error
+	var first error
 	for _, next := range s {
 		branch := r
 		branch.Source = cloneFields(r.Source)
 		branch.Body = cloneFields(r.Body)
 		branch.Context = maps.Clone(r.Context)
-		if err := next.Emit(ctx, branch); err != nil {
-			failures = append(failures, err)
+		if err := next.Emit(ctx, branch); err != nil && first == nil {
+			first = err
 		}
 	}
-	return errors.Join(failures...)
+	return first
 }
 
 type containerID struct {
@@ -177,73 +175,64 @@ func (s filterSink) Emit(ctx context.Context, r Record) error {
 	return s.Sink.Emit(ctx, r)
 }
 
-func (e *Emitter) Flush(ctx context.Context) error {
-	return e.finish(ctx, false)
+func (e *Emitter) Flush(ctx context.Context) {
+	e.finish(ctx, false)
 }
 
-func (e *Emitter) Shutdown(ctx context.Context) error {
-	return e.finish(ctx, true)
+func (e *Emitter) Shutdown(ctx context.Context) {
+	e.finish(ctx, true)
 }
 
-func (e *Emitter) finish(ctx context.Context, shutdown bool) error {
+func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 	if e == nil || e.sink == nil {
-		return nil
+		return
 	}
+	ctx = context.WithValue(ctx, bridge.Suppress{}, true)
 	seen := make(map[Sink]bool)
-	var visit func(Sink) error
-	visit = func(s Sink) error {
+	var visit func(Sink)
+	visit = func(s Sink) {
 		switch sink := s.(type) {
 		case multiSink:
-			var errs []error
 			for _, child := range sink {
-				if err := visit(child); err != nil {
-					errs = append(errs, err)
-				}
+				visit(child)
 			}
-			return errors.Join(errs...)
+			return
 		case nameFilterSink:
-			return visit(sink.Sink)
+			visit(sink.Sink)
+			return
 		case filterSink:
-			return visit(sink.Sink)
+			visit(sink.Sink)
+			return
 		case traceIDSink:
-			return visit(sink.Sink)
+			visit(sink.Sink)
+			return
 		}
 		if reflect.ValueOf(s).Kind() == reflect.Pointer {
 			if seen[s] {
-				return nil
+				return
 			}
 			seen[s] = true
 		}
-		if closer, ok := s.(interface{ Shutdown(context.Context) error }); shutdown && ok {
-			return closer.Shutdown(ctx)
+		if shutdown {
+			switch closer := s.(type) {
+			case interface{ Shutdown(context.Context) }:
+				closer.Shutdown(ctx)
+				return
+			case interface{ Shutdown(context.Context) error }:
+				if closer.Shutdown(ctx) != nil {
+					bridge.Warn("sink shutdown failed")
+				}
+				return
+			}
 		}
-		if flusher, ok := s.(interface{ Flush(context.Context) error }); ok {
-			return flusher.Flush(ctx)
+		switch flusher := s.(type) {
+		case interface{ Flush(context.Context) }:
+			flusher.Flush(ctx)
+		case interface{ Flush(context.Context) error }:
+			if flusher.Flush(ctx) != nil {
+				bridge.Warn("sink flush failed")
+			}
 		}
-		return nil
 	}
-	ctx = context.WithValue(ctx, bridge.Suppress{}, true)
-	err := visit(e.sink)
-	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return err
-	}
-	e.mu.Lock()
-	pending := e.pending
-	e.pending = nil
-	e.mu.Unlock()
-	if pending == nil || errors.Is(err, pending.cause) {
-		return err
-	}
-	return errors.Join(err, pending)
+	visit(e.sink)
 }
-
-type sinkError struct {
-	cause error
-	count int
-}
-
-func (e *sinkError) Error() string {
-	return fmt.Sprintf("mtel: sink write failed (events: %d)", e.count)
-}
-
-func (e *sinkError) Unwrap() error { return e.cause }

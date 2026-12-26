@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
-	_ "github.com/monotelemetry/monotelemetry-go/opentelemetry/tracecontext"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -28,7 +26,6 @@ type started struct {
 type processor struct {
 	emitter *mtel.Emitter
 	active  sync.Map
-	failure atomic.Pointer[error]
 }
 
 func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor { return &processor{emitter: e} }
@@ -179,25 +176,20 @@ func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) mtel.Fields {
 		}
 	}
 	if file != "" && line > 0 {
-		source["location"] = fmt.Sprintf("%s:%d", file, line)
+		source["code_location"] = fmt.Sprintf("%s:%d", file, line)
 	}
 	return source
 }
 
 func (p *processor) emit(ctx context.Context, r mtel.Record) {
-	if err := mtel.EmitterFromContext(ctx).Capture(ctx, r); err != nil {
-		p.failure.CompareAndSwap(nil, &err)
-	}
+	mtel.EmitterFromContext(ctx).Capture(ctx, r)
 }
 
 func (p *processor) ForceFlush(context.Context) error {
-	if err := p.failure.Swap(nil); err != nil {
-		return *err
-	}
 	return nil
 }
 
-func (p *processor) Shutdown(ctx context.Context) error {
+func (p *processor) Shutdown(context.Context) error {
 	p.active.Clear()
-	return p.ForceFlush(ctx)
+	return nil
 }

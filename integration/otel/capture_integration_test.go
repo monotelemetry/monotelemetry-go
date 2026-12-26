@@ -421,7 +421,7 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 func TestNativeSpanMetadataToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
-	emitter := mtel.New(mtel.Fields{"service": "local", "region": "east"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	emitter := mtel.New(mtel.Fields{"service": "local", "cloud_region": "east"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
 		if r.Name == "exception" {
 			r.Body["exception.message"] = "filtered"
 		}
@@ -521,7 +521,7 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 
 func TestConfiguredSourceWinsOverCallsite(t *testing.T) {
 	endpoint, records := logReceiver(t)
-	emitter := mtel.New(mtel.Fields{"component": "app", "location": "client.go:42"}, httpSink(t, endpoint))
+	emitter := mtel.New(mtel.Fields{"component": "app", "code_location": "client.go:42"}, httpSink(t, endpoint))
 	emitter.Event(t.Context(), "file.saved", mtel.Fields{"component": "payload"})
 	slog.New(mtelslog.New(emitter)).WarnContext(t.Context(), "saved")
 	for range 2 {
@@ -540,20 +540,20 @@ func TestSourceMappingToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	sink := httpSink(t, endpoint)
 	emitter := mtel.New(mtel.Fields{
-		"service": "catalog", "env": "prod", "zone": "east-1a", "host": "node", "process_id": "0531",
-		"cluster": "app", "namespace": "shop", "pod": "catalog-0", "container": "api",
-		"component": "default", "location": "default.go:1",
+		"service": "catalog", "service_version": "2.4.1", "service_instance_id": "worker-1",
+		"environment": "prod", "cloud_availability_zone": "east-1a", "host": "node", "process_id": "0531",
+		"k8s_cluster": "app", "k8s_namespace": "shop", "k8s_pod": "catalog-0", "k8s_container": "api",
+		"cluster":   "orders",
+		"component": "default", "code_location": "default.go:1",
 	}, sink)
 	for i, location := range []string{"C:/work/catalog.go:75", "", ":42", "server.go:0", "server.go:-1", "server.go:line", "server.go:5:6"} {
-		origin := mtel.Fields{"location": location, "component": "user"}
+		origin := mtel.Fields{"code_location": location, "component": "user"}
 		if i == 1 {
 			origin["process_id"] = "0"
 		} else if i != 0 {
 			origin["process_id"] = "invalid"
 		}
-		if err := emitter.Capture(t.Context(), mtel.Record{Name: "product.read", Source: origin}); err != nil {
-			t.Fatal(err)
-		}
+		emitter.Capture(t.Context(), mtel.Record{Name: "product.read", Source: origin})
 		res := <-records
 		resource := values(res.Resource.Attributes)
 		entry := res.ScopeLogs[0].LogRecords[0]
@@ -563,16 +563,20 @@ func TestSourceMappingToCollector(t *testing.T) {
 			t.Fatal(entry)
 		}
 		if i != 0 {
-			if source["location"].GetStringValue() != location || source["process_id"].GetStringValue() != origin["process_id"] || attrs["code.file.path"] != nil || attrs["code.line.number"] != nil || resource["process.pid"] != nil {
+			if source["code_location"].GetStringValue() != location || source["process_id"].GetStringValue() != origin["process_id"] || attrs["code.file.path"] != nil || attrs["code.line.number"] != nil || resource["process.pid"] != nil {
 				t.Fatal(res)
 			}
 			continue
 		}
-		if attrs["code.file.path"].GetStringValue() != "C:/work/catalog.go" || attrs["code.line.number"].GetIntValue() != 75 || len(source) != 1 || resource["process.pid"].GetIntValue() != 531 {
+		if len(source) != 2 || source["cluster"].GetStringValue() != "orders" {
+			t.Fatal(entry)
+		}
+		if attrs["code.file.path"].GetStringValue() != "C:/work/catalog.go" || attrs["code.line.number"].GetIntValue() != 75 || resource["process.pid"].GetIntValue() != 531 {
 			t.Fatal(res)
 		}
 		for key, want := range map[string]string{
-			"service.name": "catalog", "deployment.environment.name": "prod", "cloud.availability_zone": "east-1a", "host.name": "node",
+			"service.name": "catalog", "service.version": "2.4.1", "service.instance.id": "worker-1",
+			"deployment.environment.name": "prod", "cloud.availability_zone": "east-1a", "host.name": "node",
 			"k8s.cluster.name": "app", "k8s.namespace.name": "shop", "k8s.pod.name": "catalog-0", "k8s.container.name": "api",
 		} {
 			if resource[key].GetStringValue() != want {
@@ -585,7 +589,13 @@ func TestSourceMappingToCollector(t *testing.T) {
 func TestTypedSourceAndLogKeepInputsAcrossSinks(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
-	input := mtel.Fields{"service": "local", "service.name": "otel", "region": false, "process_id": 42, "node": mtel.Fields{"roles": []string{"worker"}, "active": true}}
+	input := mtel.Fields{
+		"deployment_environment": "development", "location": "rack:12", "version": "protocol-v1",
+		"instance_id": "i1", "region": "north", "zone": "private",
+		"service": "local", "service.name": "otel", "env": "sandbox", "cloud_region": false, "process_id": 42,
+		"node":    mtel.Fields{"roles": []string{"worker"}, "active": true},
+		"cluster": "orders", "namespace": "billing", "pod": "group-a", "container": "invoices",
+	}
 	emitter := mtel.New(input, mtel.SinkFunc(func(ctx context.Context, record mtel.Record) error {
 		err := send.Emit(ctx, record)
 		if record.Source["process_id"] != 42 || record.Source["service.name"] != "otel" || record.Body["msg"] != "saved" {
@@ -603,8 +613,21 @@ func TestTypedSourceAndLogKeepInputsAcrossSinks(t *testing.T) {
 	checkCapturedLog(t, entry, 13, "WARN", "saved")
 	attrs := values(entry.Attributes)
 	local := groupFields(attrs, "source")
+	if resource["deployment.environment.name"] != nil || local["env"].GetStringValue() != "sandbox" {
+		t.Fatal(res)
+	}
+	for _, key := range []string{"deployment_environment", "location", "version", "instance_id", "region", "zone"} {
+		if local[key].GetStringValue() != input[key] {
+			t.Fatal(key, res)
+		}
+	}
+	for _, key := range []string{"cluster", "namespace", "pod", "container"} {
+		if resource["k8s."+key+".name"] != nil || local[key].GetStringValue() != input[key] {
+			t.Fatal(key, res)
+		}
+	}
 	node := values(local["node"].GetKvlistValue().GetValues())
-	if local["service.name"] != nil || local["process_id"] != nil || local["service"].GetStringValue() != "local" || local["region"] == nil || local["region"].GetBoolValue() || !node["active"].GetBoolValue() || node["roles"].GetArrayValue().GetValues()[0].GetStringValue() != "worker" {
+	if local["service.name"] != nil || local["process_id"] != nil || local["service"].GetStringValue() != "local" || local["cloud_region"] == nil || local["cloud_region"].GetBoolValue() || !node["active"].GetBoolValue() || node["roles"].GetArrayValue().GetValues()[0].GetStringValue() != "worker" {
 		t.Fatal(entry)
 	}
 }
@@ -735,5 +758,24 @@ func TestZapConflictingKeysToCollector(t *testing.T) {
 	}
 	if len(body) != 3 || body["logger"].GetStringValue() != "field" || body["stacktrace"].GetStringValue() != "app" || body["extra"].GetStringValue() != "original" {
 		t.Fatal(record)
+	}
+}
+
+func TestFlushDrainsProcessorAndKeepsItOpen(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	processor := sdklog.NewBatchProcessor(httpExporter(t, endpoint), sdklog.WithExportInterval(time.Hour))
+	defer processor.Shutdown(context.Background())
+	app := mtel.New(nil, opentelemetry.NewSinkFromProcessor(processor))
+	for _, name := range []string{"file.saved", "file.indexed"} {
+		app.Event(t.Context(), name, nil)
+		app.Flush(t.Context())
+		select {
+		case batch := <-records:
+			if got := batch.ScopeLogs[0].LogRecords[0].EventName; got != name {
+				t.Fatalf("got %s, want %s", got, name)
+			}
+		default:
+			t.Fatal("processor still has pending records")
+		}
 	}
 }

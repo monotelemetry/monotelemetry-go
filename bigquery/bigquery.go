@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
 )
 
@@ -30,7 +31,7 @@ func New(client *http.Client, table string) (*Sink, error) {
 	url := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s/datasets/%s/tables/%s/insertAll", parts[0], parts[1], parts[2])
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return dbsink.New("bigquery", func(ctx context.Context, batch dbsink.Batch) error {
+	return dbsink.New("BigQuery", func(ctx context.Context, batch dbsink.Batch) error {
 		type fields struct {
 			Time    string `json:"time"`
 			Name    string `json:"name"`
@@ -74,7 +75,8 @@ func New(client *http.Client, table string) (*Sink, error) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("bigquery: HTTP status %d", resp.StatusCode)
+			bridge.Warn(fmt.Sprintf("BigQuery rejected the batch (HTTP %d)", resp.StatusCode))
+			return nil
 		}
 		var result struct {
 			Errors []json.RawMessage `json:"insertErrors"`
@@ -83,7 +85,7 @@ func New(client *http.Client, table string) (*Sink, error) {
 			return err
 		}
 		if len(result.Errors) > 0 {
-			return fmt.Errorf("bigquery: %d row errors", len(result.Errors))
+			bridge.Warn("BigQuery rejected one or more rows in the batch")
 		}
 		return nil
 	}), nil

@@ -54,7 +54,8 @@ func (h handler) Handle(ctx context.Context, r slog.Record) error {
 		}
 	}
 	r.Attrs(func(a slog.Attr) bool { put(body, h.path, a, &fields); return true })
-	return fields.Emit(ctx, h.emitter, r.Time, r.PC, r.Level.String(), r.Message, body)
+	fields.Emit(ctx, h.emitter, r.Time, r.PC, r.Level.String(), r.Message, body)
+	return nil
 }
 
 func put(body mtel.Fields, path []string, a slog.Attr, fields *logbridge.Fields) {

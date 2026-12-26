@@ -90,7 +90,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	}))
 	defer receiver.Close()
 	sink := httpSink(t, receiver.URL, otlploghttp.WithHTTPClient(receiver.Client()), otlploghttp.WithHeaders(map[string]string{"X-Tenant": "app"}))
-	service := mtel.New(mtel.Fields{"service": "monitor", "env": "test", "priority": "node"}, sink)
+	service := mtel.New(mtel.Fields{"service": "monitor", "environment": "test", "priority": "node"}, sink)
 	p := mtel.Propagator{}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -174,7 +174,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["region"].GetStringValue() != "east" || inherited["tenant_id"].GetStringValue() != "T42" {
 			t.Fatal(log)
 		}
-		if source["priority"].GetStringValue() != "node" || inherited["priority"].GetStringValue() != "normal" || source["service"] != nil || source["location"] != nil || source["env"] != nil {
+		if source["priority"].GetStringValue() != "node" || inherited["priority"].GetStringValue() != "normal" || source["service"] != nil || source["code_location"] != nil || source["environment"] != nil {
 			t.Fatal(log)
 		}
 		if log.EventName == "service.checked" && (body["priority"].GetIntValue() != 9 || len(body["readings"].GetArrayValue().Values) != 2) {

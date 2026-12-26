@@ -33,7 +33,7 @@ SETTINGS async_insert = 0,
     input_format_try_infer_datetimes = 0,
     input_format_json_try_infer_numbers_from_strings = 0,
     input_format_json_read_bools_as_numbers = 0`
-	return dbsink.New("clickhouse", func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New("ClickHouse", func(ctx context.Context, rows dbsink.Batch) error {
 		return conn.InsertFormat(ctx, "JSONEachRow", query, bytes.NewReader(rows.NDJSON()))
 	}), nil
 }

@@ -22,5 +22,5 @@ func New(conn *sql.DB, table string) (*Sink, error) {
 SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
        value -> 'body', value -> 'source', value -> 'context'
 FROM json_each(?)`
-	return dbsink.Insert("duckdb", conn, query, nil), nil
+	return dbsink.Insert("DuckDB", conn, query, nil), nil
 }

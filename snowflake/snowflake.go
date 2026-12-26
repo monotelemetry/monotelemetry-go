@@ -22,5 +22,5 @@ func New(conn *sql.DB, table string) (*Sink, error) {
 SELECT TO_TIMESTAMP_NTZ(RTRIM(value:time::string, 'Z'), 'AUTO'),
        value:name::string, value:body, value:source, value:context
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`
-	return dbsink.Insert("snowflake", conn, insert, nil, table), nil
+	return dbsink.Insert("Snowflake", conn, insert, nil, table), nil
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/bigquery"
+	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
 )
 
 type transport func(*http.Request) (*http.Response, error)
@@ -21,6 +22,12 @@ type transport func(*http.Request) (*http.Response, error)
 func (f transport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestBigQuery(t *testing.T) {
+	if msg, parent := testutil.RunIsolated(t); parent {
+		if !strings.Contains(msg, "BigQuery") || !strings.Contains(msg, "rejected") {
+			t.Fatalf("unexpected diagnostics %q", msg)
+		}
+		return
+	}
 	var calls int
 	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -52,14 +59,13 @@ func TestBigQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := mtel.New(nil, sink)
-	for i := range 2 {
+	for range 2 {
 		app.Event(mtel.With(t.Context(), "user_id", "U7"), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}})
-		if err := sink.Flush(t.Context()); (err == nil) != (i == 0) {
-			t.Fatalf("batch %d: %v", i, err)
-		}
+		sink.Flush(t.Context())
 	}
-	if err := sink.Shutdown(t.Context()); err != nil {
-		t.Fatal(err)
+	sink.Shutdown(t.Context())
+	if calls != 2 {
+		t.Fatalf("got %d requests", calls)
 	}
 }
 
@@ -85,9 +91,7 @@ func TestEmulator(t *testing.T) {
 	app := mtel.New(mtel.Fields{"service": "go"}, sink)
 	key := fmt.Sprint(time.Now().UnixNano())
 	app.Event(mtel.With(t.Context(), "request_id", key), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}})
-	if err := sink.Shutdown(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	sink.Shutdown(t.Context())
 	sql := fmt.Sprintf(`SELECT COUNT(*) FROM telemetry.events
 		WHERE time IS NOT NULL AND name = 'comment.posted'
 		AND JSON_VALUE(source, '$.service') = 'go'
