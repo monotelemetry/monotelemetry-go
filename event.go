@@ -28,9 +28,8 @@ type Record struct {
 }
 
 type Emitter struct {
-	source   Fields
-	sink     Sink
-	failures atomic.Uint64
+	source Fields
+	sink   Sink
 }
 
 var current atomic.Pointer[Emitter]
@@ -119,15 +118,16 @@ func (e *Emitter) Event(ctx context.Context, name string, body Fields) {
 	e.emit(ctx, name, body)
 }
 
-func (e *Emitter) Failures() uint64 {
-	if e == nil {
-		return 0
+func (e *Emitter) selectSink(ctx context.Context, name string) Sink {
+	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil {
+		return nil
 	}
-	return e.failures.Load()
+	return selectSink(e.sink, name)
 }
 
 func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
-	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil || !e.sink.Enabled(name) {
+	sink := e.selectSink(ctx, name)
+	if sink == nil {
 		return
 	}
 	var pcs [1]uintptr
@@ -149,18 +149,19 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 			body[key] = v.Error()
 		}
 	}
-	_ = e.capture(ctx, Record{Name: name, Body: body, Source: source}, true)
+	_ = e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true)
 }
 
 func (e *Emitter) Capture(ctx context.Context, r Record) error {
-	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil || !e.sink.Enabled(r.Name) {
+	sink := e.selectSink(ctx, r.Name)
+	if sink == nil {
 		return nil
 	}
 	generated := ctx.Value(bridge.LogKey{}) != nil || ctx.Value(bridge.SpanKey{}) != nil
-	return e.capture(ctx, r, generated)
+	return e.capture(ctx, sink, r, generated)
 }
 
-func (e *Emitter) capture(ctx context.Context, r Record, generated bool) error {
+func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bool) error {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -181,9 +182,5 @@ func (e *Emitter) capture(ctx context.Context, r Record, generated bool) error {
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	err := e.sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
-	if err != nil {
-		e.failures.Add(1)
-	}
-	return err
+	return sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
 }

@@ -36,12 +36,49 @@ func (s multiSink) Enabled(name string) bool {
 	return false
 }
 
+func selectSink(sink Sink, name string) Sink {
+	switch s := sink.(type) {
+	case nameFilterSink:
+		if !s.accepts(name) {
+			return nil
+		}
+		return selectSink(s.Sink, name)
+	case filterSink:
+		if next := selectSink(s.Sink, name); next != nil {
+			return filterSink{next, s.accepts}
+		}
+	case traceIDSink:
+		if next := selectSink(s.Sink, name); next != nil {
+			return traceIDSink{next}
+		}
+	case multiSink:
+		var selected multiSink
+		for _, child := range s {
+			if next := selectSink(child, name); next != nil {
+				selected = append(selected, next)
+			}
+		}
+		if len(selected) != 0 {
+			return SinkFunc(selected.emit)
+		}
+	default:
+		if s.Enabled(name) {
+			return s
+		}
+	}
+	return nil
+}
+
 func (s multiSink) Emit(ctx context.Context, r Record) error {
+	if target := selectSink(s, r.Name); target != nil {
+		return target.Emit(ctx, r)
+	}
+	return nil
+}
+
+func (s multiSink) emit(ctx context.Context, r Record) error {
 	var failures []error
 	for _, next := range s {
-		if !next.Enabled(r.Name) {
-			continue
-		}
 		branch := r
 		branch.Source = cloneFields(r.Source)
 		branch.Body = cloneFields(r.Body)
@@ -148,4 +185,52 @@ func (s filterSink) Emit(ctx context.Context, r Record) error {
 		return nil
 	}
 	return s.Sink.Emit(ctx, r)
+}
+
+func (e *Emitter) Flush(ctx context.Context) error {
+	return e.finish(ctx, false)
+}
+
+func (e *Emitter) Shutdown(ctx context.Context) error {
+	return e.finish(ctx, true)
+}
+
+func (e *Emitter) finish(ctx context.Context, shutdown bool) error {
+	if e == nil || e.sink == nil {
+		return nil
+	}
+	seen := make(map[Sink]bool)
+	var visit func(Sink) error
+	visit = func(s Sink) error {
+		switch sink := s.(type) {
+		case multiSink:
+			var errs []error
+			for _, child := range sink {
+				if err := visit(child); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			return errors.Join(errs...)
+		case nameFilterSink:
+			return visit(sink.Sink)
+		case filterSink:
+			return visit(sink.Sink)
+		case traceIDSink:
+			return visit(sink.Sink)
+		}
+		if reflect.ValueOf(s).Kind() == reflect.Pointer {
+			if seen[s] {
+				return nil
+			}
+			seen[s] = true
+		}
+		if closer, ok := s.(interface{ Shutdown(context.Context) error }); shutdown && ok {
+			return closer.Shutdown(ctx)
+		}
+		if flusher, ok := s.(interface{ Flush(context.Context) error }); ok {
+			return flusher.Flush(ctx)
+		}
+		return nil
+	}
+	return visit(e.sink)
 }

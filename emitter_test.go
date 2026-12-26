@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -99,5 +101,45 @@ func TestEnvelopeFieldOrder(t *testing.T) {
 	want := []string{"time", "name", "body", "source", "context"}
 	if !slices.Equal(keys, want) {
 		t.Fatalf("got envelope key order %v, want %v", keys, want)
+	}
+}
+
+type destination struct {
+	mtel.SinkFunc
+	err            error
+	flushes, stops int
+}
+
+func (d *destination) Flush(context.Context) error {
+	d.flushes++
+	return d.err
+}
+
+func (d *destination) Shutdown(context.Context) error {
+	d.stops++
+	return d.err
+}
+
+func TestFilteredDestinations(t *testing.T) {
+	var calls, writes int
+	dst := &destination{SinkFunc: func(context.Context, mtel.Record) error { writes++; return nil }}
+	failed := &destination{SinkFunc: func(context.Context, mtel.Record) error { return nil }, err: io.ErrClosedPipe}
+	selected := mtel.NameFilterSink(dst, func(string) bool { calls++; return calls%2 == 1 })
+	app := mtel.New(nil, mtel.TraceIdSink(mtel.MultiSink(
+		failed,
+		mtel.FilterSink(mtel.MultiSink(selected), func(mtel.Record) bool { return true }),
+		mtel.NameFilterSink(dst, func(string) bool { return false }),
+	)))
+	for range 6 {
+		app.Event(t.Context(), "file.saved", nil)
+	}
+	if calls != 6 || writes != 3 {
+		t.Fatalf("evaluated %d, delivered %d", calls, writes)
+	}
+	if !errors.Is(app.Flush(t.Context()), io.ErrClosedPipe) || !errors.Is(app.Shutdown(t.Context()), io.ErrClosedPipe) {
+		t.Fatal("missing delivery error")
+	}
+	if dst.flushes != 1 || dst.stops != 1 || failed.flushes != 1 || failed.stops != 1 {
+		t.Fatal("expected one flush and shutdown per destination")
 	}
 }

@@ -37,10 +37,10 @@ func TestPostgres(t *testing.T) {
 	emitter.Event(ctx, "comment.posted", mtel.Fields{"data": []any{true, nil, 42, "中文"}})
 	emitter.Event(ctx, "index.raw", mtel.Fields{"files": []string{"a\x00b"}})
 	emitter.Event(ctx, "index.finished", mtel.Fields{"text": "\\u0000"})
-	if err := sink.Flush(t.Context()); err == nil || emitter.Failures() != 1 {
-		t.Fatalf("expected one rejected event, got %d failures, %v", emitter.Failures(), err)
+	if err := emitter.Flush(t.Context()); err == nil {
+		t.Fatal("expected a delivery error for the rejected event")
 	}
-	if err := sink.Shutdown(t.Context()); err != nil {
+	if err := emitter.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var value string

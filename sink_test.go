@@ -60,12 +60,12 @@ func TestMultiSinkAndFilters(t *testing.T) {
 		e.Event(ctx, "comment.posted", Fields{"mentions": count})
 	}
 	e.Event(ctx, "notification.sent", nil)
-	if e.Failures() != 2 || !slices.Equal(events, []string{"comment.posted", "notification.sent"}) {
+	if !slices.Equal(events, []string{"comment.posted", "notification.sent"}) {
 		t.Fatal(events)
 	}
 	err := e.Capture(ctx, Record{Name: "comment.posted"})
-	if !errors.Is(err, failure) || e.Failures() != 3 {
-		t.Fatalf("capture error %v, failures %d", err, e.Failures())
+	if !errors.Is(err, failure) {
+		t.Fatalf("capture error %v", err)
 	}
 }
 

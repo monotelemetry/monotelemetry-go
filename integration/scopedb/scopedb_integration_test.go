@@ -145,8 +145,8 @@ func TestAppend(t *testing.T) {
 	emitter.Event(t.Context(), "empty", nil)
 	emitter.Event(ctx, "canceled", nil)
 	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()})
-	if err := sink.Flush(t.Context()); !errors.Is(err, context.Canceled) || emitter.Failures() != 2 || !strings.Contains(err.Error(), "unconfirmed events: 2") {
-		t.Fatalf("missing rejected events: %v, failures %d", err, emitter.Failures())
+	if err := sink.Flush(t.Context()); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "unconfirmed events: 2") {
+		t.Fatalf("missing rejected events: %v", err)
 	}
 	if err := sink.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestFailedAppend(t *testing.T) {
 		t.Fatal("lost failure or replayed append")
 	}
 	e.Event(ctx, "late", nil)
-	if e.Failures() != 1 || sink.Flush(ctx) == nil {
+	if e.Capture(ctx, mtel.Record{Name: "late"}) == nil || sink.Flush(ctx) == nil {
 		t.Fatal("sink still open")
 	}
 }
@@ -256,19 +256,16 @@ func TestSlowAppend(t *testing.T) {
 		})
 	}
 	producers.Wait()
-	if e.Failures() != 2048 {
-		t.Fatalf("rejected %d events in a blocked queue", e.Failures())
-	}
 	wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if err := sink.Flush(wait); !errors.Is(err, context.DeadlineExceeded) {
+	if err := e.Flush(wait); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	if err := sink.Shutdown(wait); !errors.Is(err, context.DeadlineExceeded) {
+	if err := e.Shutdown(wait); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	unblock()
-	if err := sink.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "unconfirmed events: 2048") || delivered.Load() != 2049 {
+	if err := e.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "unconfirmed events: 2048") || delivered.Load() != 2049 {
 		t.Fatalf("delivered %d rows, error %v", delivered.Load(), err)
 	}
 }
