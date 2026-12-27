@@ -85,14 +85,14 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 	}
 	initial := out.Len()
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		if n == maxMembers {
-			break
-		}
-		if !token.MatchString(k) {
+		v := values[k]
+		if seen[k] || !token.MatchString(k) {
 			continue
 		}
-		v := values[k]
-		if seen[k] || len(v)+len(k)+1 > maxBytes-out.Len() || !utf8.ValidString(v) {
+		if n == maxMembers || len(v)+len(k)+1 > maxBytes-out.Len() {
+			return ""
+		}
+		if !utf8.ValidString(v) {
 			continue
 		}
 		v = strings.ReplaceAll(url.PathEscape(v), "=", "%3D")
@@ -101,7 +101,7 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 			member = "," + member
 		}
 		if len(member) > maxBytes-out.Len() {
-			continue
+			return ""
 		}
 		out.WriteString(member)
 		n++

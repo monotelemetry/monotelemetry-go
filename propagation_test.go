@@ -117,6 +117,35 @@ func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
 	}
 }
 
+func TestInjectBaggageRequiresRoomForAllMissingMembers(t *testing.T) {
+	p := propagation.Propagator{}
+	ctx := mtel.With(mtel.With(t.Context(), "a", "1"), "b", "=")
+	var members []string
+	for i := range 63 {
+		members = append(members, fmt.Sprintf("k%d=x", i))
+	}
+	if p.Inject(ctx, members) != "" {
+		t.Fatal("partially injected into 63 existing members")
+	}
+	members[0] = "a=;origin=edge"
+	full := p.Inject(ctx, members)
+	if full != strings.Join(members, ",")+",b=%3D" || p.Inject(ctx, []string{full}) != "" {
+		t.Fatal("expected only the missing member to fill the last slot")
+	}
+
+	const suffix = ",a=1,b=%3D"
+	existing := "x=" + strings.Repeat("z", 8192-2-len(suffix))
+	if p.Inject(ctx, []string{existing}) != existing+suffix {
+		t.Fatal("rejected an exact fit")
+	}
+	if p.Inject(ctx, []string{existing + "z"}) != "" {
+		t.Fatal("partially injected past the encoded byte limit")
+	}
+	if p.Inject(mtel.With(ctx, "c", strings.Repeat("x", 8193)), nil) != "" {
+		t.Fatal("sent a partial header without existing baggage")
+	}
+}
+
 func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
 	p := propagation.Propagator{}
 	var members []string
