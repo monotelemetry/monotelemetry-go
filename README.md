@@ -8,7 +8,7 @@ Use Go 1.26 or later. In an empty directory, create a module and install the SDK
 
 ```sh
 go mod init example.com/uploads
-go get github.com/monotelemetry/monotelemetry-go
+go get go.monotelemetry.io/mtel
 ```
 
 Save this as `main.go`.
@@ -20,7 +20,7 @@ import (
 	"context"
 	"log"
 
-	mtel "github.com/monotelemetry/monotelemetry-go"
+	"go.monotelemetry.io/mtel"
 )
 
 func main() {

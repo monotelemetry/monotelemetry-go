@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/mtelgrpc"
-	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
-	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
-	"github.com/monotelemetry/monotelemetry-go/propagation"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/mtelgrpc"
+	"go.monotelemetry.io/mtel/mtelhttp"
+	"go.monotelemetry.io/mtel/opentelemetry"
+	"go.monotelemetry.io/mtel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 )

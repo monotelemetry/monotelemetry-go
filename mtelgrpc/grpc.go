@@ -3,7 +3,7 @@ package mtelgrpc
 import (
 	"context"
 
-	"github.com/monotelemetry/monotelemetry-go/propagation"
+	"go.monotelemetry.io/mtel/propagation"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 )

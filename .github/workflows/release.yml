@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   test:
-    if: github.event.created
+    if: github.event.deleted == false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -54,7 +54,7 @@ jobs:
       - name: Verify module path
         run: |
           major="${GITHUB_REF_NAME%%.*}"
-          module="github.com/$GITHUB_REPOSITORY"
+          module="go.monotelemetry.io/mtel"
           if [[ "$major" != v0 && "$major" != v1 ]]; then
             module="$module/$major"
           fi

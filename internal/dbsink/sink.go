@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
 type Batch [][]byte

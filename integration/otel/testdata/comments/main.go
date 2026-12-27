@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"os"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
-	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/mtelhttp"
+	"go.monotelemetry.io/mtel/opentelemetry"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 )

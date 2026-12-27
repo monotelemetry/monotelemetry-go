@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/bridge"
 	"golang.org/x/term"
 )
 

@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/logbridge"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/logbridge"
 )
 
 type attributes struct {

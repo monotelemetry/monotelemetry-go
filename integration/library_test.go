@@ -6,10 +6,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/integration/testdata/comments"
-	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
-	"github.com/monotelemetry/monotelemetry-go/propagation"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/integration/testdata/comments"
+	"go.monotelemetry.io/mtel/internal/testutil"
+	"go.monotelemetry.io/mtel/propagation"
 )
 
 func TestLibraryUsesApplicationEmitter(t *testing.T) {

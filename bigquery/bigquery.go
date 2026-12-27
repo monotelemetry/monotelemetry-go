@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
+	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
 type Sink = dbsink.Sink

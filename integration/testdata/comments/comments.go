@@ -3,7 +3,7 @@ package comments
 import (
 	"context"
 
-	"github.com/monotelemetry/monotelemetry-go"
+	"go.monotelemetry.io/mtel"
 )
 
 func Post(ctx context.Context, id string) {

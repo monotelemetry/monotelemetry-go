@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/bridge"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"

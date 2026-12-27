@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/bigquery"
-	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/bigquery"
+	"go.monotelemetry.io/mtel/internal/testutil"
 )
 
 type transport func(*http.Request) (*http.Response, error)

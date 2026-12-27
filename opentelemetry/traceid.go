@@ -3,7 +3,7 @@ package opentelemetry
 import (
 	"context"
 
-	"github.com/monotelemetry/monotelemetry-go"
+	"go.monotelemetry.io/mtel"
 	"go.opentelemetry.io/otel/trace"
 )
 

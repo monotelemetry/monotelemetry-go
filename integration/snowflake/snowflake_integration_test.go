@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
-	"github.com/monotelemetry/monotelemetry-go/snowflake"
 	"github.com/snowflakedb/gosnowflake/v2"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/testutil"
+	"go.monotelemetry.io/mtel/snowflake"
 )
 
 func TestSnowflakeBatch(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
 func TestDefaultOnce(t *testing.T) {

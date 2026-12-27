@@ -1,4 +1,4 @@
-module github.com/monotelemetry/monotelemetry-go
+module go.monotelemetry.io/mtel
 
 go 1.26.0
 

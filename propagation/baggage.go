@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/bridge"
 	"golang.org/x/text/encoding/unicode"
 )
 

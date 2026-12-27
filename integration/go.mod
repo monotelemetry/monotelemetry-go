@@ -1,4 +1,4 @@
-module github.com/monotelemetry/monotelemetry-go/integration
+module go.monotelemetry.io/mtel/integration
 
 go 1.27.3
 
@@ -6,9 +6,9 @@ require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/monotelemetry/monotelemetry-go v0.0.0
 	github.com/scopedb/goscopedb v0.12.0
 	github.com/snowflakedb/gosnowflake/v2 v2.4.1
+	go.monotelemetry.io/mtel v0.0.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.23.0
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.23.0
@@ -106,4 +106,4 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
 )
 
-replace github.com/monotelemetry/monotelemetry-go => ..
+replace go.monotelemetry.io/mtel => ..
