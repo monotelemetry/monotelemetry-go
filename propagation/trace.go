@@ -1,12 +1,9 @@
-package mtel
+package propagation
 
 import (
 	"context"
-	"maps"
 	"regexp"
 	"strings"
-
-	"go.opentelemetry.io/otel/trace"
 )
 
 type remoteTrace struct {
@@ -61,10 +58,7 @@ func parseTrace(parents, states []string) remoteTrace {
 }
 
 func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) context.Context {
-	var incoming remoteTrace
-	if !p.BaggageOnly {
-		incoming = parseTrace(parents, states)
-	}
+	incoming := parseTrace(parents, states)
 	if incoming.parent == "" && ctx.Value(remoteTraceKey{}) == nil {
 		return ctx
 	}
@@ -72,37 +66,14 @@ func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) 
 }
 
 func (p Propagator) InjectTrace(ctx context.Context) (parent, state string) {
-	if p.BaggageOnly {
-		return "", ""
-	}
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
-	if remote.parent != "" && trace.SpanContextFromContext(ctx).IsValid() {
-		return "", ""
-	}
 	return remote.parent, remote.state
 }
 
-type traceIDSink struct{ Sink }
-
-func TraceIdSink(next Sink) Sink { return traceIDSink{next} }
-
-func (s traceIDSink) Emit(ctx context.Context, record Record) error {
-	if _, exists := record.Context["trace_id"]; exists {
-		return s.Sink.Emit(ctx, record)
+func TraceID(ctx context.Context) string {
+	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
+	if remote.parent == "" {
+		return ""
 	}
-	var id string
-	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
-		id = span.TraceID().String()
-	} else {
-		remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
-		if remote.parent == "" {
-			return s.Sink.Emit(ctx, record)
-		}
-		id = remote.parent[3:35]
-	}
-	fields := make(map[string]string, len(record.Context)+1)
-	maps.Copy(fields, record.Context)
-	fields["trace_id"] = id
-	record.Context = fields
-	return s.Sink.Emit(ctx, record)
+	return remote.parent[3:35]
 }

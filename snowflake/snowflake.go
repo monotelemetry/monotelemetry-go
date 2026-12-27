@@ -9,8 +9,13 @@ import (
 )
 
 type Sink = dbsink.Sink
+type QueueConfig = dbsink.QueueConfig
 
 func New(conn *sql.DB, table string) (*Sink, error) {
+	return NewWithQueue(conn, table, QueueConfig{})
+}
+
+func NewWithQueue(conn *sql.DB, table string, config QueueConfig) (*Sink, error) {
 	if conn == nil {
 		return nil, errors.New("snowflake: missing database connection")
 	}
@@ -22,5 +27,5 @@ func New(conn *sql.DB, table string) (*Sink, error) {
 SELECT TO_TIMESTAMP_NTZ(RTRIM(value:time::string, 'Z'), 'AUTO'),
        value:name::string, value:body, value:source, value:context
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`
-	return dbsink.Insert("Snowflake", conn, insert, nil, table), nil
+	return dbsink.Insert("Snowflake", config, conn, insert, nil, table)
 }

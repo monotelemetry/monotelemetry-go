@@ -3,37 +3,39 @@ package mtelgrpc
 import (
 	"context"
 
-	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/propagation"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 )
 
 type handler struct {
-	p      mtel.Propagator
 	client bool
 }
 
-func NewServerHandler(options ...mtel.Propagator) stats.Handler {
-	p := propagation(options)
-	return handler{p: p}
+func NewServerHandler() stats.Handler {
+	return handler{}
 }
 
-func NewClientHandler(options ...mtel.Propagator) stats.Handler {
-	p := propagation(options)
-	return handler{p: p, client: true}
+func NewClientHandler() stats.Handler {
+	return handler{client: true}
 }
 
 func (h handler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	p := propagation.Propagator{}
 	if !h.client {
-		ctx = h.p.Extract(ctx, metadata.ValueFromIncomingContext(ctx, "baggage"))
-		return h.p.ExtractTrace(ctx, metadata.ValueFromIncomingContext(ctx, "traceparent"), metadata.ValueFromIncomingContext(ctx, "tracestate"))
+		ctx = p.Extract(ctx, metadata.ValueFromIncomingContext(ctx, "baggage"))
+		return p.ExtractTrace(ctx, metadata.ValueFromIncomingContext(ctx, "traceparent"), metadata.ValueFromIncomingContext(ctx, "tracestate"))
 	}
 	md, _ := metadata.FromOutgoingContext(ctx)
-	if v := h.p.Inject(ctx, md.Get("baggage")); v != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "baggage", v)
+	if v := p.Inject(ctx, md.Get("baggage")); v != "" {
+		if md == nil {
+			md = metadata.MD{}
+		}
+		md.Set("baggage", v)
+		ctx = metadata.NewOutgoingContext(ctx, md)
 	}
 	if len(md.Get("traceparent")) == 0 && len(md.Get("tracestate")) == 0 {
-		parent, state := h.p.InjectTrace(ctx)
+		parent, state := p.InjectTrace(ctx)
 		if parent != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, "traceparent", parent)
 		}
@@ -47,13 +49,3 @@ func (h handler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Contex
 func (handler) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
 func (handler) HandleConn(context.Context, stats.ConnStats)                       {}
 func (handler) HandleRPC(context.Context, stats.RPCStats)                         {}
-
-func propagation(options []mtel.Propagator) mtel.Propagator {
-	if len(options) == 0 {
-		return mtel.Propagator{}
-	}
-	if len(options) > 1 {
-		panic("expected at most one propagator")
-	}
-	return options[0]
-}

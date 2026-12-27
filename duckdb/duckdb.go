@@ -9,8 +9,13 @@ import (
 )
 
 type Sink = dbsink.Sink
+type QueueConfig = dbsink.QueueConfig
 
 func New(conn *sql.DB, table string) (*Sink, error) {
+	return NewWithQueue(conn, table, QueueConfig{})
+}
+
+func NewWithQueue(conn *sql.DB, table string, config QueueConfig) (*Sink, error) {
 	if conn == nil {
 		return nil, errors.New("duckdb: missing database connection")
 	}
@@ -22,5 +27,5 @@ func New(conn *sql.DB, table string) (*Sink, error) {
 SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
        value -> 'body', value -> 'source', value -> 'context'
 FROM json_each(?)`
-	return dbsink.Insert("DuckDB", conn, query, nil), nil
+	return dbsink.Insert("DuckDB", config, conn, query, nil)
 }

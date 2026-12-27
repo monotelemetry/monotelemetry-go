@@ -25,34 +25,47 @@ func (b Batch) NDJSON() []byte {
 	return data.Bytes()
 }
 
+type QueueConfig struct {
+	MaxQueueSize     int
+	MaxBufferedBytes int
+}
+
 type Sink struct {
 	backend  string
-	validate func([]byte) error
+	validate func([]byte) string
 	queue    chan []byte
 	flush    chan chan struct{}
 	done     chan struct{}
 	mu       sync.Mutex
 	closed   bool
 	buffered int
+	maxBytes int
 }
 
-func New(backend string, write func(context.Context, Batch) error) *Sink {
+func New(backend string, config QueueConfig, write func(context.Context, Batch) error) (*Sink, error) {
+	if config.MaxQueueSize < 0 || config.MaxBufferedBytes < 0 {
+		return nil, errors.New("mtel: negative queue limit")
+	}
+	if config.MaxQueueSize == 0 {
+		config.MaxQueueSize = 8192
+	}
+	if config.MaxBufferedBytes == 0 {
+		config.MaxBufferedBytes = 16 << 20
+	}
 	s := &Sink{
-		backend: backend,
-		queue:   make(chan []byte, 2048),
-		flush:   make(chan chan struct{}),
-		done:    make(chan struct{}),
+		backend:  backend,
+		queue:    make(chan []byte, config.MaxQueueSize),
+		maxBytes: config.MaxBufferedBytes,
+		flush:    make(chan chan struct{}),
+		done:     make(chan struct{}),
 	}
 	go s.run(write)
-	return s
+	return s, nil
 }
 
-const (
-	maxBatchBytes = 4 << 20
-	maxQueueBytes = 16 << 20
-)
+const maxBatchBytes = 4 << 20
 
-func (s *Sink) Emit(_ context.Context, r mtel.Record) error {
+func (s *Sink) Emit(_ context.Context, r mtel.Record) {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -67,28 +80,41 @@ func (s *Sink) Emit(_ context.Context, r mtel.Record) error {
 		r.Body = mtel.Fields{}
 	}
 	row, err := json.Marshal(r)
-	if err != nil || len(row)+1 > maxBatchBytes || s.validate != nil && s.validate(row) != nil {
-		bridge.Warn(s.backend + " dropped an invalid or oversized event")
-		return nil
+	if err != nil {
+		bridge.Warn(s.backend + " dropped an event because JSON encoding failed")
+		return
 	}
+	size := len(row) + 1
+	if size > maxBatchBytes || size > s.maxBytes {
+		bridge.Warn(s.backend + " dropped an oversized event (byte limit)")
+		return
+	}
+	if s.validate != nil {
+		if reason := s.validate(row); reason != "" {
+			bridge.Warn(s.backend + " dropped an invalid event (" + reason + ")")
+			return
+		}
+	}
+
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		bridge.Warn(s.backend + " dropped an event because the sink is closed")
-		return nil
-	}
-	if s.buffered+len(row)+1 <= maxQueueBytes {
+	var reason string
+	switch {
+	case s.closed:
+		reason = "the sink is closed"
+	case s.buffered > s.maxBytes-size:
+		reason = "the queue is full (byte limit)"
+	default:
 		select {
 		case s.queue <- row:
-			s.buffered += len(row) + 1
+			s.buffered += size
 			s.mu.Unlock()
-			return nil
+			return
 		default:
+			reason = "the queue is full (row limit)"
 		}
 	}
 	s.mu.Unlock()
-	bridge.Warn(s.backend + " dropped an event because the queue is full")
-	return nil
+	bridge.Warn(s.backend + " dropped an event because " + reason)
 }
 
 func (s *Sink) Flush(ctx context.Context) {
@@ -122,9 +148,16 @@ func (s *Sink) Shutdown(ctx context.Context) {
 	}
 }
 
+type Rejection string
+
+func (r Rejection) Error() string { return string(r) }
+
 func writeReason(err error) string {
+	var rejection Rejection
 	var state interface{ SQLState() string }
 	switch {
+	case errors.As(err, &rejection):
+		return string(rejection)
 	case errors.Is(err, context.DeadlineExceeded):
 		return "write timed out"
 	case errors.Is(err, context.Canceled):
@@ -133,6 +166,10 @@ func writeReason(err error) string {
 		return "connection refused"
 	case errors.As(err, &state):
 		switch state.SQLState() {
+		case "40001":
+			return "serialization failure after retries, SQLSTATE 40001"
+		case "40P01":
+			return "deadlock after retries, SQLSTATE 40P01"
 		case "42P01":
 			return "table does not exist, SQLSTATE 42P01"
 		case "42703":
@@ -154,21 +191,28 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 	rows := make(Batch, 0, 256)
 	size := 0
 	var timer <-chan time.Time
+	send := func() {
+		defer func() {
+			if recover() != nil {
+				bridge.WarnBatch(s.backend+" batch write failed (writer panicked)", len(rows))
+			}
+		}()
+		target, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := write(target, rows); err != nil {
+			message := s.backend + " batch write failed"
+			if reason := writeReason(err); reason != "" {
+				message += " (" + reason + ")"
+			}
+			bridge.WarnBatch(message, len(rows))
+		}
+	}
 	flush := func() {
 		if len(rows) == 0 {
 			return
 		}
 		timer = nil
-		target, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := write(target, rows)
-		cancel()
-		if err != nil {
-			message := s.backend + " batch write failed"
-			if reason := writeReason(err); reason != "" {
-				message += " (" + reason + ")"
-			}
-			bridge.Warn(message)
-		}
+		send()
 		s.mu.Lock()
 		s.buffered -= size
 		s.mu.Unlock()

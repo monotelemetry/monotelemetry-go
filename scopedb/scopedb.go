@@ -12,12 +12,17 @@ import (
 )
 
 type Sink = dbsink.Sink
+type QueueConfig = dbsink.QueueConfig
 
 func New[T any](appendNDJSON func(context.Context, []byte) (T, error)) (*Sink, error) {
+	return NewWithQueue(appendNDJSON, QueueConfig{})
+}
+
+func NewWithQueue[T any](appendNDJSON func(context.Context, []byte) (T, error), config QueueConfig) (*Sink, error) {
 	if appendNDJSON == nil {
 		return nil, errors.New("scopedb: missing table append method")
 	}
-	return dbsink.New("ScopeDB", func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New("ScopeDB", config, func(ctx context.Context, rows dbsink.Batch) error {
 		for i, row := range rows {
 			if !largeNumber.Match(row) {
 				continue
@@ -44,7 +49,7 @@ func New[T any](appendNDJSON func(context.Context, []byte) (T, error)) (*Sink, e
 		}
 		_, err := appendNDJSON(ctx, rows.NDJSON())
 		return err
-	}), nil
+	})
 }
 
 var largeNumber = regexp.MustCompile(`[0-9]{19}`)

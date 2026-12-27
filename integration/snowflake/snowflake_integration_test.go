@@ -113,18 +113,12 @@ func TestSnowflakeBatch(t *testing.T) {
 	defer sink.Shutdown(ctx)
 	for _, event := range events {
 		event.Time = event.Time.In(time.FixedZone("UTC+8", 8*60*60))
-		if err := sink.Emit(ctx, event); err != nil {
-			t.Fatal(err)
-		}
+		sink.Emit(ctx, event)
 	}
 	sink.Flush(ctx)
-	if err := sink.Emit(ctx, events[0]); err != nil {
-		t.Fatal(err)
-	}
+	sink.Emit(ctx, events[0])
 	sink.Flush(ctx)
-	if err := sink.Emit(ctx, events[1]); err != nil {
-		t.Fatal(err)
-	}
+	sink.Emit(ctx, events[1])
 	sink.Shutdown(ctx)
 	if inserts.Load() != 3 {
 		t.Fatalf("got %d inserts", inserts.Load())

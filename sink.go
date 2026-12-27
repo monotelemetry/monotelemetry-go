@@ -7,18 +7,19 @@ import (
 	"slices"
 
 	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
+	"github.com/monotelemetry/monotelemetry-go/propagation"
 )
 
 type Sink interface {
-	Emit(context.Context, Record) error
+	Emit(context.Context, Record)
 }
 
-type SinkFunc func(context.Context, Record) error
+type SinkFunc func(context.Context, Record)
 
 func (s SinkFunc) Enabled(string) bool { return s != nil }
 
-func (s SinkFunc) Emit(ctx context.Context, r Record) error {
-	return s(ctx, r)
+func (s SinkFunc) Emit(ctx context.Context, r Record) {
+	s(ctx, r)
 }
 
 type multiSink []Sink
@@ -28,6 +29,7 @@ func MultiSink(sinks ...Sink) Sink {
 }
 
 func selectSink(sink Sink, name string) Sink {
+	defer isolate("sink failed to filter an event")
 	switch s := sink.(type) {
 	case nameFilter:
 		if !s.accepts(name) {
@@ -37,10 +39,6 @@ func selectSink(sink Sink, name string) Sink {
 	case eventFilter:
 		if next := selectSink(s.Sink, name); next != nil {
 			return eventFilter{next, s.accepts}
-		}
-	case traceIDSink:
-		if next := selectSink(s.Sink, name); next != nil {
-			return traceIDSink{next}
 		}
 	case multiSink:
 		var selected multiSink
@@ -61,25 +59,31 @@ func selectSink(sink Sink, name string) Sink {
 	return nil
 }
 
-func (s multiSink) Emit(ctx context.Context, r Record) error {
+func (s multiSink) Emit(ctx context.Context, r Record) {
 	if target := selectSink(s, r.Name); target != nil {
-		return target.Emit(ctx, r)
+		target.Emit(ctx, r)
 	}
-	return nil
 }
 
-func (s multiSink) emit(ctx context.Context, r Record) error {
-	var first error
+func (s multiSink) emit(ctx context.Context, r Record) {
 	for _, next := range s {
 		branch := r
 		branch.Source = cloneFields(r.Source)
 		branch.Body = cloneFields(r.Body)
 		branch.Context = maps.Clone(r.Context)
-		if err := next.Emit(ctx, branch); err != nil && first == nil {
-			first = err
-		}
+		deliver(ctx, next, branch)
 	}
-	return first
+}
+
+func deliver(ctx context.Context, sink Sink, record Record) {
+	defer isolate("sink failed to emit an event")
+	sink.Emit(ctx, record)
+}
+
+func isolate(message string) {
+	if recover() != nil {
+		bridge.Warn(message)
+	}
 }
 
 type containerID struct {
@@ -143,6 +147,31 @@ func cloneValue(v reflect.Value, copies map[containerID]reflect.Value) reflect.V
 	}
 }
 
+func TraceIDSink(next Sink) Sink {
+	return MapSink(next, func(ctx context.Context, r Record) Record {
+		if id := propagation.TraceID(ctx); id != "" {
+			r.AddContext("trace_id", id)
+		}
+		return r
+	})
+}
+
+type mapSink struct {
+	Sink
+	transform func(context.Context, Record) Record
+}
+
+func MapSink(next Sink, transform func(context.Context, Record) Record) Sink {
+	return mapSink{next, transform}
+}
+
+func (s mapSink) Emit(ctx context.Context, r Record) {
+	r = s.transform(ctx, r)
+	if target := selectSink(s.Sink, r.Name); target != nil {
+		target.Emit(ctx, r)
+	}
+}
+
 type nameFilter struct {
 	Sink
 	accepts func(string) bool
@@ -152,11 +181,11 @@ func FilterByName(next Sink, accepts func(string) bool) Sink {
 	return nameFilter{next, accepts}
 }
 
-func (s nameFilter) Emit(ctx context.Context, r Record) error {
+func (s nameFilter) Emit(ctx context.Context, r Record) {
 	if !s.accepts(r.Name) {
-		return nil
+		return
 	}
-	return s.Sink.Emit(ctx, r)
+	s.Sink.Emit(ctx, r)
 }
 
 type eventFilter struct {
@@ -168,11 +197,11 @@ func FilterByEvent(next Sink, accepts func(Record) bool) Sink {
 	return eventFilter{next, accepts}
 }
 
-func (s eventFilter) Emit(ctx context.Context, r Record) error {
+func (s eventFilter) Emit(ctx context.Context, r Record) {
 	if !s.accepts(r) {
-		return nil
+		return
 	}
-	return s.Sink.Emit(ctx, r)
+	s.Sink.Emit(ctx, r)
 }
 
 func (e *Emitter) Flush(ctx context.Context) {
@@ -191,6 +220,7 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 	seen := make(map[Sink]bool)
 	var visit func(Sink)
 	visit = func(s Sink) {
+		defer isolate("sink failed to finish pending writes")
 		switch sink := s.(type) {
 		case multiSink:
 			for _, child := range sink {
@@ -203,7 +233,7 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 		case eventFilter:
 			visit(sink.Sink)
 			return
-		case traceIDSink:
+		case mapSink:
 			visit(sink.Sink)
 			return
 		}

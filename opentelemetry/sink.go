@@ -69,11 +69,10 @@ func NewSinkFromProcessor(processor sdklog.Processor) mtel.Sink {
 	return &stream{processor: processor}
 }
 
-func (s *stream) Flush(ctx context.Context) error {
-	if s.processor == nil {
-		return nil
+func (s *stream) Flush(ctx context.Context) {
+	if s.processor != nil && s.processor.ForceFlush(ctx) != nil {
+		bridge.Warn("OpenTelemetry sink flush failed")
 	}
-	return s.processor.ForceFlush(ctx)
 }
 
 func (s *stream) logger(res *resource.Resource, scope string, span bridge.Span) log.Logger {
@@ -178,7 +177,7 @@ func takeError(fields map[string]any, path []string) (string, bool) {
 	return message, ok
 }
 
-func (s *stream) Emit(ctx context.Context, r mtel.Record) error {
+func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 	var record log.Record
 	record.SetTimestamp(r.Time)
 	record.SetObservedTimestamp(time.Now())
@@ -187,7 +186,8 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) error {
 	span, isSpan := ctx.Value(bridge.SpanKey{}).(bridge.Span)
 	local, err := jsonFields(r.Source)
 	if err != nil {
-		return err
+		bridge.Warn("OpenTelemetry dropped an event because source encoding failed")
+		return
 	}
 	var res *resource.Resource
 	if s.processor != nil {
@@ -200,7 +200,8 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) error {
 	} else {
 		body, err = jsonFields(r.Body)
 		if err != nil {
-			return err
+			bridge.Warn("OpenTelemetry dropped an event because body encoding failed")
+			return
 		}
 	}
 	fields := maps.Clone(r.Context)
@@ -324,7 +325,6 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) error {
 		ctx = trace.ContextWithSpanContext(ctx, sc)
 	}
 	logger.Emit(ctx, record)
-	return nil
 }
 
 func toAttributes[T any](m map[string]T) []attribute.KeyValue {

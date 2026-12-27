@@ -91,9 +91,8 @@ func checkCapturedLog(t *testing.T, entry *logs.LogRecord, severity logs.Severit
 func TestWrappedLoggersFollowApplicationLevels(t *testing.T) {
 	var output bytes.Buffer
 	var messages []string
-	app := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	app := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		messages = append(messages, r.Body["msg"].(string))
-		return nil
 	}))
 	var level slog.LevelVar
 	s := slog.New(mtelslog.Wrap(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: &level}), app)).With("app", "comments")
@@ -124,7 +123,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	batch := opentelemetry.NewSinkFromProcessor(processor)
 	var logger *slog.Logger
 	var transport trace.Tracer
-	emitter := mtel.New(mtel.Fields{"service": "catalog"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	emitter := mtel.New(mtel.Fields{"service": "catalog"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		if r.Body["msg"] != "sink diagnostic" {
 			logger.InfoContext(ctx, "sink diagnostic")
 		}
@@ -132,7 +131,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 			_, sending := transport.Start(ctx, "export")
 			sending.End()
 		}
-		return batch.Emit(ctx, r)
+		batch.Emit(ctx, r)
 	}))
 	handler := mtelslog.New(emitter)
 	logger = slog.New(handler)
@@ -282,12 +281,12 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 func TestCapturedLogLevelsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
-	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		if r.Name != "cache.lookup" || r.Body["event_name"] != nil || r.Body["event.name"] != nil {
 			t.Errorf("captured record: %v", r)
 		}
 		r.Body[slog.MessageKey] = "filtered"
-		return send.Emit(ctx, r)
+		send.Emit(ctx, r)
 	}))
 	check := func(level string, severity logs.SeverityNumber) {
 		t.Helper()
@@ -354,11 +353,11 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	processor := sdklog.NewBatchProcessor(httpExporter(t, endpoint))
 	batch := opentelemetry.NewSinkFromProcessor(processor)
-	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		if payload, ok := r.Body["payload"].(mtel.Fields); ok {
 			payload["cause"] = "filtered"
 		}
-		return batch.Emit(ctx, r)
+		batch.Emit(ctx, r)
 	}))
 	business := mtel.With(mtel.With(t.Context(), "trace_id", "order-id"), "span_id", "stage-id")
 	traceID, spanID := trace.TraceID{1}, trace.SpanID{2}
@@ -421,11 +420,11 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 func TestNativeSpanMetadataToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
-	emitter := mtel.New(mtel.Fields{"service": "local", "cloud_region": "east"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	emitter := mtel.New(mtel.Fields{"service": "local", "cloud_region": "east"}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		if r.Name == "exception" {
 			r.Body["exception.message"] = "filtered"
 		}
-		return send.Emit(ctx, r)
+		send.Emit(ctx, r)
 	}))
 	limits := sdktrace.NewSpanLimits()
 	limits.AttributeCountLimit = 5
@@ -596,12 +595,11 @@ func TestTypedSourceAndLogKeepInputsAcrossSinks(t *testing.T) {
 		"node":    mtel.Fields{"roles": []string{"worker"}, "active": true},
 		"cluster": "orders", "namespace": "billing", "pod": "group-a", "container": "invoices",
 	}
-	emitter := mtel.New(input, mtel.SinkFunc(func(ctx context.Context, record mtel.Record) error {
-		err := send.Emit(ctx, record)
+	emitter := mtel.New(input, mtel.SinkFunc(func(ctx context.Context, record mtel.Record) {
+		send.Emit(ctx, record)
 		if record.Source["process_id"] != 42 || record.Source["service.name"] != "otel" || record.Body["msg"] != "saved" {
 			t.Fatal(record)
 		}
-		return err
 	}))
 	slog.New(mtelslog.New(emitter)).WarnContext(t.Context(), "saved", "tries", 2)
 	res := <-records
@@ -649,10 +647,11 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 	bound.Info("bound")
 	logger.Info("unbound", zap.Skip())
 	slog.New(mtelslog.New(emitter)).WarnContext(ctx, "canceled", "latency", math.NaN(), "nested", slog.GroupValue(slog.Any("channel", make(chan int))))
-	if len(records) != 4 {
+	logger.Warn("canceled", mtelzap.Context(ctx), zap.Float64("latency", math.NaN()), zap.Namespace("nested"), zap.Int("tries", 3), zap.Reflect("channel", make(chan int)), zap.Float32("rate", float32(math.Inf(1))))
+	if len(records) != 5 {
 		t.Fatal(len(records))
 	}
-	for i, id := range []string{"P43", "P42", "", "P43"} {
+	for i, id := range []string{"P43", "P42", "", "P43", "P43"} {
 		row := (<-records).ScopeLogs[0].LogRecords[0]
 		attrs := values(row.Attributes)
 		fields := groupFields(attrs, "context")
@@ -666,13 +665,16 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 			}
 			continue
 		}
-		n := []byte{2, 1, 0, 2}[i]
+		n := []byte{2, 1, 0, 2, 2}[i]
 		traceID, spanID := trace.TraceID{n}, trace.SpanID{n}
 		if !bytes.Equal(row.TraceId, traceID[:]) || !bytes.Equal(row.SpanId, spanID[:]) || row.Flags != 1 {
 			t.Fatal(row)
 		}
-		if i == 3 {
+		if i >= 3 {
 			nested := values(body["nested"].GetKvlistValue().GetValues())
+			if i == 4 && (nested["tries"].GetIntValue() != 3 || !strings.HasPrefix(nested["rate"].GetStringValue(), "!ERROR:")) {
+				t.Fatal(row)
+			}
 			for _, field := range []string{body["latency"].GetStringValue(), nested["channel"].GetStringValue()} {
 				if !strings.HasPrefix(field, "!ERROR:") {
 					t.Fatal(row)
@@ -685,7 +687,7 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 func TestErrorFieldCollisionsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	sink := httpSink(t, endpoint)
-	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		if r.Name == "log" {
 			if r.Body["exception_type"] != "custom" || r.Body["error_type"] != "business" || r.Body["msg"] != "note" || r.Body["level"] != "user" {
 				t.Fatal(r)
@@ -694,7 +696,7 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 		if r.Body["remove"] == true {
 			delete(r.Body, "cause")
 		}
-		return sink.Emit(ctx, r)
+		sink.Emit(ctx, r)
 	}))
 	logger := slog.New(mtelslog.New(emitter))
 	for _, msg := range []string{"keep", "remove"} {
@@ -739,11 +741,11 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 func TestZapConflictingKeysToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
-	app := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+	app := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 		if r.Body["logger"] != "field" || r.Body["stacktrace"] != "app" || r.Body["extra"] != "original" {
 			t.Fatal(r)
 		}
-		return send.Emit(ctx, r)
+		send.Emit(ctx, r)
 	}))
 	logger := zap.New(mtelzap.New(t.Context(), app), zap.AddStacktrace(zap.ErrorLevel)).Named("worker")
 	logger.Error("read", zap.NamedError("msg", io.EOF), zap.String("logger", "field"), zap.String("stacktrace", "app"), zap.String("extra", "original"))

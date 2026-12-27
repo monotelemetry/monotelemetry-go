@@ -11,12 +11,17 @@ import (
 )
 
 type Sink = dbsink.Sink
+type QueueConfig = dbsink.QueueConfig
 
 type Client interface {
 	InsertFormat(ctx context.Context, format, query string, data io.Reader) error
 }
 
 func New(conn Client, table string) (*Sink, error) {
+	return NewWithQueue(conn, table, QueueConfig{})
+}
+
+func NewWithQueue(conn Client, table string, config QueueConfig) (*Sink, error) {
 	if conn == nil {
 		return nil, errors.New("clickhouse: missing database connection")
 	}
@@ -33,7 +38,7 @@ SETTINGS async_insert = 0,
     input_format_try_infer_datetimes = 0,
     input_format_json_try_infer_numbers_from_strings = 0,
     input_format_json_read_bools_as_numbers = 0`
-	return dbsink.New("ClickHouse", func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New("ClickHouse", config, func(ctx context.Context, rows dbsink.Batch) error {
 		return conn.InsertFormat(ctx, "JSONEachRow", query, bytes.NewReader(rows.NDJSON()))
-	}), nil
+	})
 }

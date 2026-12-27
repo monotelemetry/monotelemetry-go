@@ -3,31 +3,52 @@ package mtelhttp
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
-	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/propagation"
 )
 
-func Handler(next http.Handler, options ...mtel.Propagator) http.Handler {
-	p := propagation(options)
+func canonicalRequest(r *http.Request) *http.Request {
+	var aliases []string
+	for key := range r.Header {
+		name := http.CanonicalHeaderKey(key)
+		if name != key && (name == "Baggage" || name == "Traceparent" || name == "Tracestate") {
+			aliases = append(aliases, key)
+		}
+	}
+	if len(aliases) == 0 {
+		return r
+	}
+	r = r.Clone(r.Context())
+	slices.Sort(aliases)
+	for _, key := range aliases {
+		name := http.CanonicalHeaderKey(key)
+		r.Header[name] = append(r.Header[name], r.Header[key]...)
+		delete(r.Header, key)
+	}
+	return r
+}
+
+func Handler(next http.Handler) http.Handler {
+	p := propagation.Propagator{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := p.Extract(r.Context(), r.Header.Values("Baggage"))
-		ctx = p.ExtractTrace(ctx, r.Header.Values("Traceparent"), r.Header.Values("Tracestate"))
+		headers := canonicalRequest(r).Header
+		ctx := p.Extract(r.Context(), headers.Values("Baggage"))
+		ctx = p.ExtractTrace(ctx, headers.Values("Traceparent"), headers.Values("Tracestate"))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
 type transport struct {
 	base http.RoundTripper
-	p    mtel.Propagator
 }
 
-func Transport(base http.RoundTripper, options ...mtel.Propagator) http.RoundTripper {
-	p := propagation(options)
+func Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return transport{base, p}
+	return transport{base: base}
 }
 
 func port(u *url.URL) string {
@@ -53,15 +74,23 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return t.base.RoundTrip(r)
 		}
 	}
-	value := t.p.Inject(r.Context(), r.Header.Values("Baggage"))
+	original := r
+	r = canonicalRequest(r)
+	p := propagation.Propagator{}
+	value := p.Inject(r.Context(), r.Header.Values("Baggage"))
 	var parent, state string
 	if len(r.Header.Values("Traceparent")) == 0 && len(r.Header.Values("Tracestate")) == 0 {
-		parent, state = t.p.InjectTrace(r.Context())
+		parent, state = p.InjectTrace(r.Context())
 	}
 	if value != "" || parent != "" {
-		r = r.Clone(r.Context())
+		if r == original {
+			r = r.Clone(r.Context())
+		}
+		if r.Header == nil {
+			r.Header = make(http.Header)
+		}
 		if value != "" {
-			r.Header.Add("Baggage", value)
+			r.Header.Set("Baggage", value)
 		}
 		if parent != "" {
 			r.Header.Set("Traceparent", parent)
@@ -71,14 +100,4 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	return t.base.RoundTrip(r)
-}
-
-func propagation(options []mtel.Propagator) mtel.Propagator {
-	if len(options) == 0 {
-		return mtel.Propagator{}
-	}
-	if len(options) > 1 {
-		panic("expected at most one propagator")
-	}
-	return options[0]
 }

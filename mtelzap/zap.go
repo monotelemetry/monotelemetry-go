@@ -73,8 +73,21 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 			}
 		}
 	}
+	normalize(enc.Fields, path)
 	native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
 	return nil
+}
+
+func normalize(fields map[string]any, namespace []string) {
+	for key, value := range fields {
+		if len(namespace) > 0 && key == namespace[0] {
+			if nested, ok := value.(map[string]any); ok {
+				normalize(nested, namespace[1:])
+				continue
+			}
+		}
+		fields[key] = logbridge.JSONValue(value)
+	}
 }
 
 func (core) Sync() error { return nil }

@@ -12,15 +12,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
 )
 
 type Sink = dbsink.Sink
+type QueueConfig = dbsink.QueueConfig
 
 var component = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func New(client *http.Client, table string) (*Sink, error) {
+	return NewWithQueue(client, table, QueueConfig{})
+}
+
+func NewWithQueue(client *http.Client, table string, config QueueConfig) (*Sink, error) {
 	if client == nil {
 		return nil, errors.New("bigquery: missing authorized HTTP client")
 	}
@@ -31,7 +35,7 @@ func New(client *http.Client, table string) (*Sink, error) {
 	url := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s/datasets/%s/tables/%s/insertAll", parts[0], parts[1], parts[2])
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return dbsink.New("BigQuery", func(ctx context.Context, batch dbsink.Batch) error {
+	return dbsink.New("BigQuery", config, func(ctx context.Context, batch dbsink.Batch) error {
 		type fields struct {
 			Time    string `json:"time"`
 			Name    string `json:"name"`
@@ -75,8 +79,7 @@ func New(client *http.Client, table string) (*Sink, error) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			bridge.Warn(fmt.Sprintf("BigQuery rejected the batch (HTTP %d)", resp.StatusCode))
-			return nil
+			return dbsink.Rejection(fmt.Sprintf("rejected the batch (HTTP %d)", resp.StatusCode))
 		}
 		var result struct {
 			Errors []json.RawMessage `json:"insertErrors"`
@@ -85,8 +88,8 @@ func New(client *http.Client, table string) (*Sink, error) {
 			return err
 		}
 		if len(result.Errors) > 0 {
-			bridge.Warn("BigQuery rejected one or more rows in the batch")
+			return dbsink.Rejection("rejected one or more rows in the batch")
 		}
 		return nil
-	}), nil
+	})
 }

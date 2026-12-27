@@ -10,8 +10,13 @@ import (
 )
 
 type Sink = dbsink.Sink
+type QueueConfig = dbsink.QueueConfig
 
 func New(db *sql.DB, table string) (*Sink, error) {
+	return NewWithQueue(db, table, QueueConfig{})
+}
+
+func NewWithQueue(db *sql.DB, table string, config QueueConfig) (*Sink, error) {
 	if db == nil {
 		return nil, errors.New("postgres: missing database connection")
 	}
@@ -27,13 +32,13 @@ func New(db *sql.DB, table string) (*Sink, error) {
 	query := `INSERT INTO ` + target + ` (time, name, body, source, context)
 SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
   time timestamptz, name text, body jsonb, source jsonb, context jsonb)`
-	return dbsink.Insert("PostgreSQL", db, query, validate), nil
+	return dbsink.Insert("PostgreSQL", config, db, query, validate)
 }
 
-func validate(row []byte) error {
+func validate(row []byte) string {
 	nul := []byte("\\u0000")
 	if bytes.Contains(row, nul) && bytes.Contains(bytes.ReplaceAll(row, []byte("\\\\"), nil), nul) {
-		return errors.New("postgres: JSON strings cannot contain NUL")
+		return "NUL in JSON string"
 	}
-	return nil
+	return ""
 }

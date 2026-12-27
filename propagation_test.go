@@ -12,6 +12,8 @@ import (
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/mtelgrpc"
 	"github.com/monotelemetry/monotelemetry-go/mtelhttp"
+	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
+	"github.com/monotelemetry/monotelemetry-go/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 )
@@ -23,7 +25,7 @@ func TestTraceRelay(t *testing.T) {
 	incoming := httptest.NewRequest("GET", "/internal", nil)
 	incoming.Header.Set("Traceparent", parent)
 	incoming.Header.Set("Tracestate", state)
-	incoming.Header.Set("Baggage", "post_id=P42;origin=edge;flag,trace_id=fake,traceparent=fake,tracestate=fake,user_id=U8;remote")
+	incoming.Header.Set("Baggage", "post_id=P42;origin=edge;flag,user_id=U8;remote")
 	incoming = incoming.WithContext(mtel.With(incoming.Context(), "user_id", "U7"))
 	mtelhttp.Handler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		ctx := mtelgrpc.NewClientHandler().TagRPC(r.Context(), nil)
@@ -40,8 +42,8 @@ func TestTraceRelay(t *testing.T) {
 		ctx = mtelgrpc.NewServerHandler().TagRPC(metadata.NewIncomingContext(t.Context(), md), nil)
 		var plain, output mtel.Record
 		emitter := mtel.New(nil, mtel.MultiSink(
-			mtel.SinkFunc(func(_ context.Context, r mtel.Record) error { plain = r; return nil }),
-			mtel.TraceIdSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) error { output = r; return nil })),
+			mtel.SinkFunc(func(_ context.Context, r mtel.Record) { plain = r }),
+			mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { output = r })),
 		))
 		emitter.Event(ctx, "comment.posted", nil)
 		if !reflect.DeepEqual(plain.Context, map[string]string{"post_id": "P42", "user_id": "U7"}) {
@@ -56,11 +58,11 @@ func TestTraceRelay(t *testing.T) {
 		span := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
 		active := trace.ContextWithSpanContext(ctx, span)
 		emitter.Event(active, "comment.indexed", nil)
-		if output.Context["trace_id"] != span.TraceID().String() {
+		if output.Context["trace_id"] != parent[3:35] {
 			t.Fatalf("active: %v", output)
 		}
-		if p, _ := (mtel.Propagator{}).InjectTrace(active); p != "" {
-			t.Error("overrode active span")
+		if p, s := (propagation.Propagator{}).InjectTrace(active); p != parent || s != state {
+			t.Error("active span changed forwarded headers")
 		}
 		emitter.Event(mtel.With(ctx, "trace_id", "own"), "comment.hidden", nil)
 		if output.Context["trace_id"] != "own" {
@@ -69,8 +71,24 @@ func TestTraceRelay(t *testing.T) {
 	})).ServeHTTP(httptest.NewRecorder(), incoming)
 }
 
+func TestTraceFieldsInBaggageAreIndependent(t *testing.T) {
+	p := propagation.Propagator{}
+	const fields = "spanId=app,trace_id=custom;flag,traceparent=local,tracestate=opaque"
+	ctx := p.Extract(t.Context(), []string{fields})
+	ctx = p.ExtractTrace(ctx, []string{parent}, []string{"vendor=one"})
+	if got := p.Inject(ctx, nil); got != fields {
+		t.Fatalf("baggage: %q", got)
+	}
+	if a, b := p.InjectTrace(ctx); a != parent || b != "vendor=one" {
+		t.Fatalf("trace: %q %q", a, b)
+	}
+	if got, ok := mtel.Get(ctx, "trace_id"); !ok || got != "custom" {
+		t.Fatalf("trace_id: %q", got)
+	}
+}
+
 func TestInvalidTracePair(t *testing.T) {
-	p := mtel.Propagator{}
+	p := propagation.Propagator{}
 	for _, parents := range [][]string{{parent, parent}, {"00-00000000000000000000000000000000-00f067aa0ba902b7-01"}, {parent + "-extra"}, {""}, nil} {
 		ctx := p.ExtractTrace(t.Context(), parents, []string{"vendor=value"})
 		if a, b := p.InjectTrace(ctx); a != "" || b != "" {
@@ -85,7 +103,7 @@ func TestInvalidTracePair(t *testing.T) {
 
 func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
 	const future = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03-extension"
-	p := mtel.Propagator{}
+	p := propagation.Propagator{}
 	for _, c := range []struct{ state, want string }{
 		{"a=one, ,1@vendor=two", "a=one, ,1@vendor=two"},
 		{"a =one", ""},
@@ -100,7 +118,7 @@ func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
 }
 
 func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
-	p := mtel.Propagator{}
+	p := propagation.Propagator{}
 	var members []string
 	for i := range 64 {
 		members = append(members, fmt.Sprintf("k%d=%s", i, strings.Repeat("x", 20)))
@@ -128,20 +146,94 @@ func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
 	}
 }
 
-func TestTraceOptOutPreservesBaggage(t *testing.T) {
-	p := mtel.Propagator{BaggageOnly: true}
-	ctx := p.ExtractTrace(t.Context(), []string{parent}, []string{"a=one"})
-	if a, b := (mtel.Propagator{}).InjectTrace(ctx); a != "" || b != "" {
-		t.Fatal(a, b)
+func TestTraceIDSinkOrder(t *testing.T) {
+	ctx := propagation.Propagator{}.ExtractTrace(t.Context(), []string{parent}, nil)
+	span := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
+	both := trace.ContextWithSpanContext(ctx, span)
+	var a, b, plain mtel.Record
+	app := mtel.New(nil, mtel.MultiSink(
+		mtel.TraceIDSink(opentelemetry.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { a = r }))),
+		opentelemetry.TraceIDSink(mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { b = r }))),
+		mtel.SinkFunc(func(_ context.Context, r mtel.Record) { plain = r }),
+	))
+	app.Event(both, "job.started", nil)
+	if a.Context["trace_id"] != parent[3:35] || b.Context["trace_id"] != span.TraceID().String() || len(plain.Context) != 0 {
+		t.Fatal(a, b, plain)
 	}
-	ctx = mtel.Propagator{}.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
-	ctx = p.Extract(ctx, []string{"post_id=P42,user_id=U7"})
-	if a, b := p.InjectTrace(ctx); a != "" || b != "" || p.Inject(ctx, nil) != "post_id=P42,user_id=U7" {
-		t.Fatal("trace toggle changed baggage")
+	app.Event(mtel.With(both, "trace_id", ""), "job.ended", nil)
+	for _, r := range []mtel.Record{a, b, plain} {
+		if id, ok := r.Context["trace_id"]; !ok || id != "" {
+			t.Fatal(r)
+		}
 	}
-	if a, b := (mtel.Propagator{}).InjectTrace(ctx); a != parent || b != "a=one" {
-		t.Fatal(a, b)
+}
+
+func TestMergeRepeatedBaggage(t *testing.T) {
+	ctx := mtel.With(mtel.With(t.Context(), "tenant", "local"), "user", "U7")
+	ctx = metadata.AppendToOutgoingContext(ctx, "baggage", "lib=otel;flag", "baggage", "tenant=", "other", "value")
+	handler := mtelgrpc.NewClientHandler()
+	merged := handler.TagRPC(handler.TagRPC(ctx, nil), nil)
+	md, _ := metadata.FromOutgoingContext(merged)
+	if got := md.Get("baggage"); len(got) != 1 || got[0] != "lib=otel;flag,tenant=,user=U7" || md.Get("other")[0] != "value" {
+		t.Fatal(md)
 	}
+	orig, _ := metadata.FromOutgoingContext(ctx)
+	if len(orig.Get("baggage")) != 2 {
+		t.Fatal(orig)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Values("Baggage"); len(got) != 1 || got[0] != "lib=otel;flag,tenant=,user=U7" {
+			t.Errorf("baggage: %v", got)
+		}
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header["Baggage"] = orig.Get("baggage")
+	resp, err := mtelhttp.Transport(nil).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(req.Header.Values("Baggage")) != 2 {
+		t.Fatal(req.Header)
+	}
+}
+
+func TestHTTPPropagationPreservesMixedCaseHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Values("Baggage")
+		if len(got) != 1 || got[0] != "lib=otel,tenant=;flag,user=U7" {
+			t.Errorf("baggage: %v", got)
+		}
+		if len(r.Header.Values("Traceparent")) != 0 || r.Header.Get("Tracestate") != "app=own" {
+			t.Errorf("unexpected trace context: %v", r.Header)
+		}
+	}))
+	defer server.Close()
+	incoming := httptest.NewRequest("GET", "/", nil)
+	incoming.Header = http.Header{"baggage": {"tenant=local,user=U7"}, "TRACEPARENT": {parent}}
+	mtelhttp.Handler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if got, _ := (propagation.Propagator{}).InjectTrace(r.Context()); got != parent {
+			t.Fatalf("missing incoming parent: %q", got)
+		}
+		req, err := http.NewRequestWithContext(r.Context(), "GET", server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = http.Header{"Baggage": {"lib=otel"}, "bAgGaGe": {"tenant=;flag"}, "TRACEstate": {"app=own"}}
+		original := req.Header.Clone()
+		resp, err := mtelhttp.Transport(nil).RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if !reflect.DeepEqual(original, req.Header) {
+			t.Fatalf("modified original headers: %v", req.Header)
+		}
+	})).ServeHTTP(httptest.NewRecorder(), incoming)
 }
 
 func TestRedirectChain(t *testing.T) {
@@ -173,7 +265,7 @@ func TestRedirectChain(t *testing.T) {
 	}))
 	defer original.Close()
 	ctx := mtel.With(t.Context(), "post_id", "P42")
-	ctx = mtel.Propagator{}.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
+	ctx = propagation.Propagator{}.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
 	client := &http.Client{Transport: mtelhttp.Transport(nil)}
 	req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
 	if err != nil {
@@ -190,13 +282,12 @@ func TestRedirectChain(t *testing.T) {
 }
 
 func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
-	p := mtel.Propagator{BaggageOnly: true}
+	p := propagation.Propagator{}
 	const header = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b"
 	ctx := p.Extract(t.Context(), []string{header})
 	var received mtel.Record
-	emitter := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+	emitter := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		received = r
-		return nil
 	}))
 	emitter.Event(ctx, "comment.posted", nil)
 	if !reflect.DeepEqual(received.Context, map[string]string{"post_id": "P42", "user_id": "U7"}) {
@@ -212,7 +303,7 @@ func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
 	if got := p.Inject(nested, nil); got != "extra=1;flag,"+header {
 		t.Fatal(got)
 	}
-	if got := p.Inject(ctx, []string{"post_id=explicit;manual"}); got != "user_id=U7;vendor=a=b" {
+	if got := p.Inject(ctx, []string{"post_id=explicit;manual"}); got != "post_id=explicit;manual,user_id=U7;vendor=a=b" {
 		t.Fatal(got)
 	}
 	if got := p.Inject(ctx, nil); got != header {
@@ -221,7 +312,7 @@ func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
 }
 
 func TestBaggagePropertyValidationAndBudget(t *testing.T) {
-	p := mtel.Propagator{}
+	p := propagation.Propagator{}
 	ctx := p.Extract(t.Context(), []string{"a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue", "a=2,b=3;"})
 	if got := p.Inject(ctx, nil); got != "a=2,b=2;flag;k=v" {
 		t.Fatal(got)

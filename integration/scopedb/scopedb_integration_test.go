@@ -18,6 +18,7 @@ import (
 
 	"github.com/monotelemetry/monotelemetry-go"
 	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
+	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
 	"github.com/monotelemetry/monotelemetry-go/scopedb"
 	driver "github.com/scopedb/goscopedb"
 	"go.opentelemetry.io/otel/trace"
@@ -81,9 +82,8 @@ func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr.emitter = mtel.New(nil, mtel.SinkFunc(func(context.Context, mtel.Record) error {
+	tr.emitter = mtel.New(nil, mtel.SinkFunc(func(context.Context, mtel.Record) {
 		t.Error("recursive export")
-		return nil
 	}))
 	t.Cleanup(func() { sink.Shutdown(context.Background()) })
 	return sink
@@ -97,7 +97,7 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"num_rows_inserted":%d}`, len(rows))
 	})
-	emitter := mtel.New(nil, mtel.TraceIdSink(sink))
+	emitter := mtel.New(nil, opentelemetry.TraceIDSink(sink))
 	span := trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2},
 	})
@@ -258,7 +258,7 @@ func TestSlowAppend(t *testing.T) {
 	var producers sync.WaitGroup
 	for range 8 {
 		producers.Go(func() {
-			for range 512 {
+			for range 1025 {
 				e.Event(ctx, "queued", nil)
 			}
 		})
@@ -270,7 +270,7 @@ func TestSlowAppend(t *testing.T) {
 	e.Shutdown(wait)
 	unblock()
 	e.Shutdown(ctx)
-	if delivered.Load() != 2049 {
+	if delivered.Load() != 8193 {
 		t.Fatalf("got %d rows", delivered.Load())
 	}
 }

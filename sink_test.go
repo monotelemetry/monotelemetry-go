@@ -2,7 +2,6 @@ package mtel
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -13,9 +12,8 @@ import (
 func TestDefaultOnce(t *testing.T) {
 	defer current.Store(nil)
 	var events []string
-	sink := SinkFunc(func(ctx context.Context, r Record) error {
+	sink := SinkFunc(func(ctx context.Context, r Record) {
 		events = append(events, r.Source["service"].(string))
-		return nil
 	})
 	if Init("missing", nil) == nil || Default() != nil {
 		t.Fatal("a missing sink must not install a default emitter")
@@ -43,22 +41,26 @@ func (earlyError) Error() string { panic("body evaluated before name filter") }
 
 func TestMultiSinkAndFilters(t *testing.T) {
 	var events []string
-	sink := SinkFunc(func(ctx context.Context, r Record) error {
+	sink := SinkFunc(func(ctx context.Context, r Record) {
 		events = append(events, r.Name)
-		return nil
 	})
-	failure := errors.New("write failed")
 	gate := func(name string) bool { return name == "comment.posted" }
 	selected := FilterByEvent(sink, func(r Record) bool {
 		return r.Context["user_id"] == "U7" && r.Source["service"] == "comments" && r.Body["mentions"] == 1
 	})
+	redact := func(_ context.Context, r Record) Record {
+		delete(r.Context, "user_id")
+		delete(r.Source, "service")
+		delete(r.Body, "mentions")
+		return r
+	}
+	redacted := SinkFunc(func(_ context.Context, r Record) {
+		if r.Context["user_id"] != "" || r.Source["service"] != nil || r.Body["mentions"] != nil {
+			t.Fatalf("unredacted record: %v", r)
+		}
+	})
 	composite := MultiSink(
-		TraceIdSink(FilterByName(SinkFunc(func(_ context.Context, r Record) error {
-			delete(r.Context, "user_id")
-			delete(r.Source, "service")
-			delete(r.Body, "mentions")
-			return failure
-		}), gate)),
+		FilterByName(MapSink(redacted, redact), gate),
 		FilterByName(selected, gate),
 		FilterByName(sink, func(name string) bool { return name == "notification.sent" }),
 	)
@@ -78,28 +80,49 @@ func TestMultiSinkAndFilters(t *testing.T) {
 	}
 }
 
+func TestMapSinkFiltersOnTransformedName(t *testing.T) {
+	var filtered, delivered []string
+	dst := SinkFunc(func(_ context.Context, r Record) {
+		delivered = append(delivered, r.Name)
+	})
+	sink := MapSink(FilterByName(dst, func(name string) bool {
+		filtered = append(filtered, name)
+		return name == "public"
+	}), func(_ context.Context, r Record) Record {
+		r.Name = "public"
+		return r
+	})
+
+	ctx := t.Context()
+	app := New(nil, sink)
+	app.Event(ctx, "internal", nil)
+	app.Capture(ctx, Record{Name: "internal"})
+	sink.Emit(ctx, Record{Name: "internal"})
+
+	want := []string{"public", "public", "public"}
+	if !slices.Equal(filtered, want) || !slices.Equal(delivered, want) {
+		t.Fatalf("filtered %v, delivered %v", filtered, delivered)
+	}
+}
+
 func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 	source := Fields{"labels": map[string]string{"version": "v1"}}
 	body := Fields{"items": []Fields{{"sku": "P2"}}, "ids": []int{42}, "empty": nil}
-	change := SinkFunc(func(_ context.Context, record Record) error {
+	change := SinkFunc(func(_ context.Context, record Record) {
 		record.Source["labels"].(map[string]string)["version"] = "v2"
 		record.Body["items"].([]Fields)[0]["sku"] = "other"
 		record.Body["ids"].([]int)[0] = 0
-		return nil
 	})
-	check := SinkFunc(func(_ context.Context, record Record) error {
+	check := SinkFunc(func(_ context.Context, record Record) {
 		if record.Source["labels"].(map[string]string)["version"] != "v1" ||
 			record.Body["items"].([]Fields)[0]["sku"] != "P2" ||
 			record.Body["ids"].([]int)[0] != 42 {
 			t.Fatal(record)
 		}
-		return nil
 	})
 	app := New(source, MultiSink(change, check))
 	app.Event(t.Context(), "order.created", body)
-	if err := check.Emit(t.Context(), Record{Source: source, Body: body}); err != nil {
-		t.Fatal(err)
-	}
+	check.Emit(t.Context(), Record{Source: source, Body: body})
 }
 
 func TestTerminalDistinguishesLogSeverityFromEventFields(t *testing.T) {

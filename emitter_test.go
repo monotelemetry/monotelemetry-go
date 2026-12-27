@@ -12,11 +12,12 @@ import (
 	"testing"
 
 	"github.com/monotelemetry/monotelemetry-go"
+	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
 	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
 	"github.com/monotelemetry/monotelemetry-go/mtelslog"
 	"github.com/monotelemetry/monotelemetry-go/mtelzap"
 	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
-	"github.com/monotelemetry/monotelemetry-go/scopedb"
+	"github.com/monotelemetry/monotelemetry-go/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/zap"
 )
@@ -24,7 +25,7 @@ import (
 func TestScopedEmitter(t *testing.T) {
 	var got []string
 	newEmitter := func(service string) *mtel.Emitter {
-		return mtel.New(mtel.Fields{"service": service}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) error {
+		return mtel.New(mtel.Fields{"service": service}, mtel.SinkFunc(func(ctx context.Context, r mtel.Record) {
 			if r.Source["service"] != service || r.Context["file_id"] != "F42" || len(r.Context) != 1 {
 				t.Fatalf("unexpected record: %+v", r)
 			}
@@ -33,7 +34,6 @@ func TestScopedEmitter(t *testing.T) {
 			}
 			got = append(got, service+"."+r.Name)
 			mtel.Event(ctx, "recursive", nil)
-			return nil
 		}))
 	}
 	app, worker, audit := newEmitter("app"), newEmitter("worker"), newEmitter("audit")
@@ -44,7 +44,7 @@ func TestScopedEmitter(t *testing.T) {
 	app.Event(inner, "explicit", nil)
 	mtel.Event(inner, "done", nil)
 	mtel.Event(mtel.WithEmitter(outer, app), "restored", nil)
-	if got := (mtel.Propagator{}).Inject(inner, nil); got != "file_id=F42" {
+	if got := (propagation.Propagator{}).Inject(inner, nil); got != "file_id=F42" {
 		t.Fatalf("unexpected baggage: %s", got)
 	}
 	want := []string{"worker.start", "audit.nested", "app.explicit", "worker.done", "app.restored"}
@@ -55,9 +55,8 @@ func TestScopedEmitter(t *testing.T) {
 
 func TestScopedAdapterEmitters(t *testing.T) {
 	var got []string
-	sink := func(_ context.Context, r mtel.Record) error {
+	sink := func(_ context.Context, r mtel.Record) {
 		got = append(got, r.Source["service"].(string)+"."+r.Name)
-		return nil
 	}
 	app := mtel.New(mtel.Fields{"service": "app"}, mtel.SinkFunc(sink))
 	worker := mtel.New(mtel.Fields{"service": "worker"}, mtel.SinkFunc(sink))
@@ -81,8 +80,10 @@ func TestScopedAdapterEmitters(t *testing.T) {
 
 func TestEnvelopeFieldOrder(t *testing.T) {
 	var buf bytes.Buffer
-	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
-		return json.NewEncoder(&buf).Encode(r)
+	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		if err := json.NewEncoder(&buf).Encode(r); err != nil {
+			t.Error(err)
+		}
 	}))
 	ctx := mtel.With(t.Context(), "order_id", "ord_42")
 	app.Event(ctx, "order.created", mtel.Fields{"items": 3})
@@ -126,10 +127,10 @@ func (d *destination) Shutdown(context.Context) error {
 
 func TestFilteredDestinations(t *testing.T) {
 	var calls, writes int
-	dst := &destination{SinkFunc: func(context.Context, mtel.Record) error { writes++; return nil }}
-	failed := &destination{SinkFunc: func(context.Context, mtel.Record) error { return nil }, err: io.ErrClosedPipe}
+	dst := &destination{SinkFunc: func(context.Context, mtel.Record) { writes++ }}
+	failed := &destination{SinkFunc: func(context.Context, mtel.Record) {}, err: io.ErrClosedPipe}
 	selected := mtel.FilterByName(dst, func(string) bool { calls++; return calls%2 == 1 })
-	app := mtel.New(nil, mtel.TraceIdSink(mtel.MultiSink(
+	app := mtel.New(nil, opentelemetry.TraceIDSink(mtel.MultiSink(
 		failed,
 		mtel.FilterByEvent(mtel.MultiSink(selected), func(mtel.Record) bool { return true }),
 		mtel.FilterByName(dst, func(string) bool { return false }),
@@ -147,9 +148,9 @@ func TestFilteredDestinations(t *testing.T) {
 	}
 }
 
-func TestEventContinuesAfterSinkFailure(t *testing.T) {
+func TestEventContinuesAfterSinkPanic(t *testing.T) {
 	if msg, parent := testutil.RunIsolated(t); parent {
-		if strings.Count(msg, "could not write an event") != 1 || strings.Contains(msg, "private") {
+		if strings.Count(msg, "sink failed to emit an event") != 1 || strings.Contains(msg, "private") {
 			t.Fatalf("unexpected diagnostics %q", msg)
 		}
 		return
@@ -157,17 +158,15 @@ func TestEventContinuesAfterSinkFailure(t *testing.T) {
 	ctx := t.Context()
 	failed := errors.New("private sink details")
 	var saved []string
-	bad := mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+	bad := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		if r.Name == "bad" {
-			return failed
+			panic(failed)
 		}
-		return nil
 	})
-	good := mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
+	good := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		saved = append(saved, r.Name)
-		return nil
 	})
-	app := mtel.New(nil, mtel.TraceIdSink(mtel.MultiSink(bad, good)))
+	app := mtel.New(nil, opentelemetry.TraceIDSink(mtel.MultiSink(bad, good)))
 	app.Event(ctx, "bad", nil)
 	app.Event(ctx, "ok", nil)
 	app.Flush(ctx)
@@ -182,14 +181,14 @@ func TestEventContinuesAfterSinkFailure(t *testing.T) {
 func TestMixedDatabaseErrorsReportedOnce(t *testing.T) {
 	if msg, parent := testutil.RunIsolated(t); parent {
 
-		if strings.Count(msg, "invalid or oversized event") != 1 || strings.Count(msg, "write timed out") != 1 {
+		if strings.Count(msg, "JSON encoding failed") != 1 || strings.Count(msg, "write timed out") != 1 {
 			t.Fatalf("unexpected diagnostics %q", msg)
 		}
 		return
 	}
 
-	sink, err := scopedb.New(func(_ context.Context, _ []byte) (int, error) {
-		return 0, context.DeadlineExceeded
+	sink, err := dbsink.New("test", dbsink.QueueConfig{}, func(_ context.Context, _ dbsink.Batch) error {
+		return context.DeadlineExceeded
 	})
 	if err != nil {
 		t.Fatal(err)

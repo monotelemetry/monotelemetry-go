@@ -1,4 +1,4 @@
-package mtel
+package propagation
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 	"golang.org/x/text/encoding/unicode"
 )
 
@@ -17,19 +18,9 @@ const (
 	maxMembers = 64
 )
 
-type Propagator struct {
-	BaggageOnly bool
-}
+type Propagator struct{}
 
 var token = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$")
-
-func validKey(key string) bool {
-	switch key {
-	case "", "trace_id", "span_id", "trace_flags", "traceId", "spanId", "traceFlags":
-		return false
-	}
-	return !strings.EqualFold(key, "traceparent") && !strings.EqualFold(key, "tracestate") && token.MatchString(key)
-}
 
 func validValue(raw string) bool {
 	for i := 0; i < len(raw); i++ {
@@ -67,50 +58,56 @@ func properties(raw string) (string, bool) {
 }
 
 func (p Propagator) Inject(ctx context.Context, existing []string) string {
-	current := fields(ctx)
-	values := current.values
-	if len(values) == 0 {
-		return ""
-	}
-	size, n := 0, 0
+	current := bridge.Fields(ctx)
+	values := current.Values
+	n := 0
 	seen := map[string]bool{}
+	var out strings.Builder
 	for _, line := range existing {
-		size += len(line) + 1
-		if size >= maxBytes {
+		if line == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteByte(',')
+		}
+		if len(line) > maxBytes-out.Len() {
 			return ""
 		}
+		out.WriteString(line)
 		for member := range strings.SplitSeq(line, ",") {
 			n++
-			if n >= maxMembers {
+			if n > maxMembers {
 				return ""
 			}
 			key, _, _ := strings.Cut(member, "=")
 			seen[strings.TrimSpace(key)] = true
 		}
 	}
-	var out strings.Builder
+	initial := out.Len()
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		if !validKey(k) {
+		if n == maxMembers {
+			break
+		}
+		if !token.MatchString(k) {
 			continue
 		}
 		v := values[k]
-		if seen[k] || len(v)+len(k)+1 > maxBytes-size || !utf8.ValidString(v) {
+		if seen[k] || len(v)+len(k)+1 > maxBytes-out.Len() || !utf8.ValidString(v) {
 			continue
 		}
 		v = strings.ReplaceAll(url.PathEscape(v), "=", "%3D")
-		member := k + "=" + v + current.metadata[k]
-		if len(member)+size > maxBytes {
+		member := k + "=" + v + current.Metadata[k]
+		if out.Len() > 0 {
+			member = "," + member
+		}
+		if len(member) > maxBytes-out.Len() {
 			continue
 		}
-		if out.Len() > 0 {
-			out.WriteByte(',')
-		}
 		out.WriteString(member)
-		size += len(member) + 1
 		n++
-		if n >= maxMembers || size >= maxBytes {
-			break
-		}
+	}
+	if out.Len() == initial && len(existing) < 2 {
+		return ""
 	}
 	return out.String()
 }
@@ -120,8 +117,8 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 		return ctx
 	}
 	size, n := 0, 0
-	local := fields(ctx)
-	var incoming bindings
+	local := bridge.Fields(ctx)
+	var incoming bridge.Bindings
 	for _, line := range headers {
 		size += len(line) + 1
 		if size > maxBytes+1 {
@@ -135,10 +132,10 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 			pair, raw, hasProperties := strings.Cut(member, ";")
 			key, value, ok := strings.Cut(pair, "=")
 			key = strings.Trim(key, " \t")
-			if !ok || !validKey(key) {
+			if !ok || !token.MatchString(key) {
 				continue
 			}
-			if _, ok := local.values[key]; ok {
+			if _, ok := local.Values[key]; ok {
 				continue
 			}
 			value = strings.Trim(value, " \t")
@@ -162,24 +159,24 @@ func (p Propagator) Extract(ctx context.Context, headers []string) context.Conte
 					continue
 				}
 			}
-			if incoming.values == nil {
-				incoming.values = make(map[string]string, len(local.values)+1)
-				maps.Copy(incoming.values, local.values)
-				incoming.metadata = maps.Clone(local.metadata)
+			if incoming.Values == nil {
+				incoming.Values = make(map[string]string, len(local.Values)+1)
+				maps.Copy(incoming.Values, local.Values)
+				incoming.Metadata = maps.Clone(local.Metadata)
 			}
-			incoming.values[key] = decoded
+			incoming.Values[key] = decoded
 			if suffix == "" {
-				delete(incoming.metadata, key)
+				delete(incoming.Metadata, key)
 				continue
 			}
-			if incoming.metadata == nil {
-				incoming.metadata = make(map[string]string)
+			if incoming.Metadata == nil {
+				incoming.Metadata = make(map[string]string)
 			}
-			incoming.metadata[key] = suffix
+			incoming.Metadata[key] = suffix
 		}
 	}
-	if incoming.values == nil {
+	if incoming.Values == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, fieldsKey{}, incoming)
+	return context.WithValue(ctx, bridge.FieldsKey{}, incoming)
 }

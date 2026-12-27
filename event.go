@@ -24,6 +24,16 @@ type Record struct {
 	Context map[string]string `json:"context"`
 }
 
+func (r *Record) AddContext(key, value string) {
+	if _, exists := r.Context[key]; exists {
+		return
+	}
+	fields := make(map[string]string, len(r.Context)+1)
+	maps.Copy(fields, r.Context)
+	fields[key] = value
+	r.Context = fields
+}
+
 type Emitter struct {
 	source Fields
 	sink   Sink
@@ -69,34 +79,22 @@ func EmitterFromContext(ctx context.Context) *Emitter {
 	return Default()
 }
 
-type fieldsKey = bridge.FieldsKey
-
-type bindings struct {
-	values   map[string]string
-	metadata map[string]string
-}
-
-func fields(ctx context.Context) bindings {
-	b, _ := ctx.Value(fieldsKey{}).(bindings)
-	return b
-}
-
 func With(ctx context.Context, key, value string) context.Context {
-	b := fields(ctx)
-	b.values = maps.Clone(b.values)
-	if b.values == nil {
-		b.values = make(map[string]string, 1)
+	b := bridge.Fields(ctx)
+	b.Values = maps.Clone(b.Values)
+	if b.Values == nil {
+		b.Values = make(map[string]string, 1)
 	}
-	b.values[key] = value
-	if _, ok := b.metadata[key]; ok {
-		b.metadata = maps.Clone(b.metadata)
-		delete(b.metadata, key)
+	b.Values[key] = value
+	if _, ok := b.Metadata[key]; ok {
+		b.Metadata = maps.Clone(b.Metadata)
+		delete(b.Metadata, key)
 	}
-	return context.WithValue(ctx, fieldsKey{}, b)
+	return context.WithValue(ctx, bridge.FieldsKey{}, b)
 }
 
 func Get(ctx context.Context, key string) (string, bool) {
-	v, ok := fields(ctx).values[key]
+	v, ok := bridge.Fields(ctx).Values[key]
 	return v, ok
 }
 
@@ -164,7 +162,7 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	maps.Copy(source, defaults)
 	maps.Copy(source, explicit)
 	r.Source = source
-	meta := fields(ctx).values
+	meta := bridge.Fields(ctx).Values
 	inherited := make(map[string]string, len(meta)+len(r.Context))
 	maps.Copy(inherited, meta)
 	maps.Copy(inherited, r.Context)
@@ -172,7 +170,5 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	if err := sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r); err != nil {
-		bridge.Warn("sink could not write an event")
-	}
+	deliver(context.WithValue(ctx, bridge.Suppress{}, true), sink, r)
 }

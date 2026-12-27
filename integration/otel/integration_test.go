@@ -28,9 +28,11 @@ import (
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	pb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -91,16 +93,15 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 	defer receiver.Close()
 	sink := httpSink(t, receiver.URL, otlploghttp.WithHTTPClient(receiver.Client()), otlploghttp.WithHeaders(map[string]string{"X-Tenant": "app"}))
 	service := mtel.New(mtel.Fields{"service": "monitor", "environment": "test", "priority": "node"}, sink)
-	p := mtel.Propagator{}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := grpc.NewServer(grpc.StatsHandler(mtelgrpc.NewServerHandler(p)))
+	server := grpc.NewServer(grpc.StatsHandler(mtelgrpc.NewServerHandler()))
 	pb.RegisterHealthServer(server, monitor{service: service})
 	go server.Serve(listener)
 	defer server.Stop()
-	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler(p)))
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		if _, err := stream.Recv(); err != nil {
 			t.Error(err)
 		}
-	}), p))
+	})))
 	defer gateway.Close()
 	client := &http.Client{Transport: mtelhttp.Transport(nil), Timeout: 10 * time.Second}
 	ctx := mtel.With(t.Context(), "note", note)
@@ -191,19 +192,20 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 
 func TestHTTPRedirectsAndJSON(t *testing.T) {
 	var out bytes.Buffer
-	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) error {
-		return json.NewEncoder(&out).Encode(r)
+	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		if err := json.NewEncoder(&out).Encode(r); err != nil {
+			t.Error(err)
+		}
 	}))
-	p := mtel.Propagator{}
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receiver.Event(r.Context(), "request.received", nil)
-	}), p))
+	})))
 	defer target.Close()
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 	}))
 	defer redirect.Close()
-	client := &http.Client{Transport: mtelhttp.Transport(nil, p)}
+	client := &http.Client{Transport: mtelhttp.Transport(nil)}
 	ctx := mtel.With(t.Context(), "user_id", "U7")
 	for i, endpoint := range []string{target.URL, redirect.URL, target.URL, redirect.URL} {
 		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
@@ -425,6 +427,85 @@ func TestCommentsAcrossServices(t *testing.T) {
 			if !strings.Contains(lines[i], field) {
 				t.Fatalf("missing %s in %s", field, lines[i])
 			}
+		}
+	}
+}
+
+func TestSharedGRPCConnectionKeepsEachRequestContext(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	records := make(chan mtel.Record, 4)
+	app := mtel.New(nil, mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		records <- r
+	})))
+	started := make(chan struct{})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer(grpc.StatsHandler(mtelgrpc.NewServerHandler()), grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		switch req.(*pb.HealthCheckRequest).Service {
+		case "cancel":
+			close(started)
+			<-ctx.Done()
+			app.Event(ctx, "check.canceled", nil)
+			return nil, ctx.Err()
+		case "fail":
+			app.Event(ctx, "check.failed", nil)
+			return nil, status.Error(codes.Unavailable, "unavailable")
+		}
+		return next(ctx, req)
+	}))
+	pb.RegisterHealthServer(server, monitor{service: app})
+	go server.Serve(listener)
+	defer server.Stop()
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(mtelgrpc.NewClientHandler()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	probe := pb.NewHealthClient(conn)
+	call := func(ctx context.Context, id, target string) codes.Code {
+		if id != "" {
+			ctx = mtel.With(ctx, "request_id", id)
+			ctx = metadata.AppendToOutgoingContext(ctx, "traceparent", "00-"+strings.Repeat(id, 32)+"-0123456789abcdef-01")
+		}
+		_, err := probe.Check(ctx, &pb.HealthCheckRequest{Service: target})
+		return status.Code(err)
+	}
+	pending, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan codes.Code, 1)
+	go func() { result <- call(pending, "a", "cancel") }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if got := call(ctx, "b", "fail"); got != codes.Unavailable {
+		t.Fatal(got)
+	}
+	if got := call(ctx, "c", "ok"); got != codes.OK {
+		t.Fatal(got)
+	}
+	cancel()
+	if got := <-result; got != codes.Canceled {
+		t.Fatal(got)
+	}
+	if got := call(ctx, "", "ok"); got != codes.OK {
+		t.Fatal(got)
+	}
+	want := map[string]string{"a": "check.canceled", "b": "check.failed", "c": "service.checked", "": "service.checked"}
+	for len(want) > 0 {
+		select {
+		case row := <-records:
+			id := row.Context["request_id"]
+			if row.Name != want[id] || row.Context["trace_id"] != strings.Repeat(id, 32) || (id == "" && len(row.Context) > 0) {
+				t.Fatal(row)
+			}
+			delete(want, id)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err(), want)
 		}
 	}
 }

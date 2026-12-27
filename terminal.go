@@ -20,7 +20,7 @@ type TerminalSink struct {
 	Color      *bool
 }
 
-func (s TerminalSink) Emit(ctx context.Context, r Record) error {
+func (s TerminalSink) Emit(ctx context.Context, r Record) {
 	color := false
 	if s.Color != nil {
 		color = *s.Color
@@ -28,8 +28,7 @@ func (s TerminalSink) Emit(ctx context.Context, r Record) error {
 		color = term.IsTerminal(int(os.Stderr.Fd()))
 	}
 
-	_, err := os.Stderr.WriteString(s.line(ctx, r, color))
-	return err
+	_, _ = os.Stderr.WriteString(s.line(ctx, r, color))
 }
 
 func (s TerminalSink) line(ctx context.Context, r Record, color bool) string {
@@ -76,6 +75,7 @@ func (s TerminalSink) line(ctx context.Context, r Record, color bool) string {
 		line.WriteByte('=')
 		data, err := json.Marshal(value)
 		if err != nil {
+			bridge.Warn("TerminalSink could not serialize a field, using null")
 			line.WriteString("null")
 			return
 		}

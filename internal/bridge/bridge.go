@@ -14,6 +14,16 @@ type FunctionKey struct{}
 type LogKey struct{}
 type SpanKey struct{}
 
+type Bindings struct {
+	Values   map[string]string
+	Metadata map[string]string
+}
+
+func Fields(ctx context.Context) Bindings {
+	b, _ := ctx.Value(FieldsKey{}).(Bindings)
+	return b
+}
+
 type Log struct {
 	Overrides map[string]string
 	Named     bool

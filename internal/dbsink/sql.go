@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"fmt"
+	"errors"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
@@ -21,10 +22,23 @@ func ValidTable(table string, parts int) bool {
 	return true
 }
 
-func Insert(backend string, conn *sql.DB, query string, validate func([]byte) error, args ...any) *Sink {
-	s := New(backend, func(ctx context.Context, rows Batch) error {
+func Insert(backend string, config QueueConfig, conn *sql.DB, query string, validate func([]byte) string, args ...any) (*Sink, error) {
+	s, err := New(backend, config, func(ctx context.Context, rows Batch) error {
 		data := "[" + string(bytes.Join(rows, []byte(","))) + "]"
-		result, err := conn.ExecContext(ctx, query, append(args, data)...)
+		params := append(args, data)
+		result, err := conn.ExecContext(ctx, query, params...)
+		for _, delay := range []time.Duration{50 * time.Millisecond, 200 * time.Millisecond} {
+			var state interface{ SQLState() string }
+			if backend != "PostgreSQL" || !errors.As(err, &state) || (state.SQLState() != "40001" && state.SQLState() != "40P01") {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+			result, err = conn.ExecContext(ctx, query, params...)
+		}
 		if err != nil {
 			return err
 		}
@@ -33,10 +47,13 @@ func Insert(backend string, conn *sql.DB, query string, validate func([]byte) er
 			return err
 		}
 		if count != int64(len(rows)) {
-			return fmt.Errorf("mtel: inserted %d of %d events", count, len(rows))
+			return Rejection("unexpected number of inserted rows")
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	s.validate = validate
-	return s
+	return s, nil
 }

@@ -2,7 +2,9 @@ package logbridge
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"math"
 	"reflect"
 	"slices"
 	"time"
@@ -11,6 +13,26 @@ import (
 	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
 	"go.opentelemetry.io/otel/trace"
 )
+
+func JSONValue(value any) any {
+	switch n := value.(type) {
+	case nil, bool, string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, uintptr, time.Duration, []byte:
+		return value
+	case float64:
+		if !math.IsNaN(n) && !math.IsInf(n, 0) {
+			return n
+		}
+	case float32:
+		if !math.IsNaN(float64(n)) && !math.IsInf(float64(n), 0) {
+			return n
+		}
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "!ERROR:" + err.Error()
+	}
+	return json.RawMessage(data)
+}
 
 type Fields struct {
 	Logger     string
