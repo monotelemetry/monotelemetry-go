@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/dbsink"
+	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
 type Sink = dbsink.Sink

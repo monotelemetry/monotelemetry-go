@@ -9,8 +9,8 @@ import (
 	"time"
 
 	driver "github.com/ClickHouse/clickhouse-go/v2"
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/clickhouse"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/clickhouse"
 )
 
 func TestClickHouseBatch(t *testing.T) {

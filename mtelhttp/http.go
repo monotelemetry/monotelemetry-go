@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/monotelemetry/monotelemetry-go/propagation"
+	"go.monotelemetry.io/mtel/propagation"
 )
 
 func canonicalRequest(r *http.Request) *http.Request {

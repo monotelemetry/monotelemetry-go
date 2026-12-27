@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/testutil"
 )
 
 func TestPendingLimitAndFailedWrites(t *testing.T) {

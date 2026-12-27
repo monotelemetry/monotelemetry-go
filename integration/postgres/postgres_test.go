@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
-	"github.com/monotelemetry/monotelemetry-go/postgres"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/testutil"
+	"go.monotelemetry.io/mtel/postgres"
 )
 
 func TestPostgres(t *testing.T) {

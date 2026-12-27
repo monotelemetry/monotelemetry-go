@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/monotelemetry/monotelemetry-go/internal/bridge"
-	"github.com/monotelemetry/monotelemetry-go/propagation"
+	"go.monotelemetry.io/mtel/internal/bridge"
+	"go.monotelemetry.io/mtel/propagation"
 )
 
 type Sink interface {

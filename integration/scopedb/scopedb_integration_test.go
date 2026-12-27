@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/internal/testutil"
-	"github.com/monotelemetry/monotelemetry-go/opentelemetry"
-	"github.com/monotelemetry/monotelemetry-go/scopedb"
 	driver "github.com/scopedb/goscopedb"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/testutil"
+	"go.monotelemetry.io/mtel/opentelemetry"
+	"go.monotelemetry.io/mtel/scopedb"
 	"go.opentelemetry.io/otel/trace"
 )
 

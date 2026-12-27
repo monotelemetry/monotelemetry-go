@@ -8,8 +8,8 @@ import (
 	"time"
 
 	_ "github.com/duckdb/duckdb-go/v2"
-	"github.com/monotelemetry/monotelemetry-go"
-	"github.com/monotelemetry/monotelemetry-go/duckdb"
+	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/duckdb"
 )
 
 func TestDuckDBBatch(t *testing.T) {
