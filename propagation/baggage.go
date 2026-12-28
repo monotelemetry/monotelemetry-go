@@ -1,3 +1,4 @@
+// Package propagation carries W3C Baggage and Trace Context across trusted calls. Use mtelhttp or mtelgrpc for standard transports.
 package propagation
 
 import (
@@ -18,6 +19,7 @@ const (
 	maxMembers = 64
 )
 
+// Propagator reads and writes wire headers. Its zero value is ready to use.
 type Propagator struct{}
 
 var token = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$")
@@ -57,6 +59,7 @@ func properties(raw string) (string, bool) {
 	return result.String(), true
 }
 
+// Inject merges shared fields into outgoing Baggage, keeping existing members and their properties.
 func (p Propagator) Inject(ctx context.Context, existing []string) string {
 	current := bridge.Fields(ctx)
 	values := current.Values
@@ -112,6 +115,7 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 	return out.String()
 }
 
+// Extract adds missing fields from incoming Baggage without replacing local values.
 func (p Propagator) Extract(ctx context.Context, headers []string) context.Context {
 	if len(headers) == 0 {
 		return ctx

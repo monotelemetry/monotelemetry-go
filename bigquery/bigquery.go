@@ -1,3 +1,4 @@
+// Package bigquery batches events for BigQuery. Create the destination table before recording and shut down the emitter before closing the client.
 package bigquery
 
 import (
@@ -15,15 +16,20 @@ import (
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
+// Sink queues events for BigQuery. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
 type Sink = dbsink.Sink
+
+// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
 type QueueConfig = dbsink.QueueConfig
 
 var component = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+// New creates a sink from an authorized HTTP client and a project.dataset.table name.
 func New(client *http.Client, table string) (*Sink, error) {
 	return NewWithQueue(client, table, QueueConfig{})
 }
 
+// NewWithQueue creates a sink from an authorized HTTP client and a project.dataset.table name with explicit buffering limits.
 func NewWithQueue(client *http.Client, table string, config QueueConfig) (*Sink, error) {
 	if client == nil {
 		return nil, errors.New("bigquery: missing authorized HTTP client")

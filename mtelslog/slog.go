@@ -1,3 +1,4 @@
+// Package mtelslog captures log/slog entries as events.
 package mtelslog
 
 import (
@@ -21,8 +22,10 @@ type handler struct {
 	bound   []attributes
 }
 
+// New returns a handler that sends log entries to e. Use context-aware logging to carry shared IDs.
 func New(e *mtel.Emitter) slog.Handler { return handler{emitter: e} }
 
+// Wrap keeps h and also captures entries enabled by h.
 func Wrap(h slog.Handler, e *mtel.Emitter) slog.Handler {
 	return slog.NewMultiHandler(h, handler{emitter: e, filter: h.Enabled})
 }

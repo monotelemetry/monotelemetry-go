@@ -1,3 +1,4 @@
+// Package mtelzap captures zap entries as events.
 package mtelzap
 
 import (
@@ -19,14 +20,17 @@ type core struct {
 
 type requestContext struct{ context.Context }
 
+// Context associates this entry with ctx without serializing the context into log fields.
 func Context(ctx context.Context) zapcore.Field {
 	return zapcore.Field{Type: zapcore.SkipType, Interface: requestContext{ctx}}
 }
 
+// New creates a zap core that sends entries to e using ctx by default.
 func New(ctx context.Context, e *mtel.Emitter) zapcore.Core {
 	return core{ctx: ctx, emitter: e}
 }
 
+// Wrap adds event capture to a logger and respects its existing level filter.
 func Wrap(ctx context.Context, e *mtel.Emitter) zap.Option {
 	return zap.WrapCore(func(base zapcore.Core) zapcore.Core {
 		return zapcore.NewTee(base, core{ctx: ctx, emitter: e, filter: base})

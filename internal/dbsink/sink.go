@@ -26,7 +26,9 @@ func (b Batch) NDJSON() []byte {
 }
 
 type QueueConfig struct {
-	MaxQueueSize     int
+	// MaxQueueSize bounds the number of queued events.
+	MaxQueueSize int
+	// MaxBufferedBytes limits the bytes held for pending writes.
 	MaxBufferedBytes int
 }
 
@@ -65,6 +67,7 @@ func New(backend string, config QueueConfig, write func(context.Context, Batch) 
 
 const maxBatchBytes = 4 << 20
 
+// Emit queues a JSON record without waiting for the database. A full queue drops the new record.
 func (s *Sink) Emit(_ context.Context, r mtel.Record) {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
@@ -117,6 +120,7 @@ func (s *Sink) Emit(_ context.Context, r mtel.Record) {
 	bridge.Warn(s.backend + " dropped an event because " + reason)
 }
 
+// Flush waits for pending writes or context cancellation. The sink remains open.
 func (s *Sink) Flush(ctx context.Context) {
 	done := make(chan struct{})
 	select {
@@ -134,6 +138,7 @@ func (s *Sink) Flush(ctx context.Context) {
 	}
 }
 
+// Shutdown stops accepting records and waits for the writer to drain or ctx to end. The caller owns the database connection.
 func (s *Sink) Shutdown(ctx context.Context) {
 	s.mu.Lock()
 	if !s.closed {

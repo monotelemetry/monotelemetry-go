@@ -28,6 +28,7 @@ type processor struct {
 	active  sync.Map
 }
 
+// NewSpanProcessor records span starts, span events and span ends with e.
 func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor { return &processor{emitter: e} }
 
 func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {

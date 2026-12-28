@@ -1,3 +1,4 @@
+// Package clickhouse batches events for ClickHouse. Create the destination table before recording and shut down the emitter before closing the client.
 package clickhouse
 
 import (
@@ -10,17 +11,24 @@ import (
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
+// Sink queues events for ClickHouse. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
 type Sink = dbsink.Sink
+
+// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
 type QueueConfig = dbsink.QueueConfig
 
+// Client accepts bulk inserts in the format requested by the sink.
 type Client interface {
+	// InsertFormat executes query using the encoded rows in data.
 	InsertFormat(ctx context.Context, format, query string, data io.Reader) error
 }
 
+// New creates a sink from a ClickHouse client and a table or database.table name.
 func New(conn Client, table string) (*Sink, error) {
 	return NewWithQueue(conn, table, QueueConfig{})
 }
 
+// NewWithQueue creates a sink from a ClickHouse client and a table or database.table name with explicit buffering limits.
 func NewWithQueue(conn Client, table string, config QueueConfig) (*Sink, error) {
 	if conn == nil {
 		return nil, errors.New("clickhouse: missing database connection")

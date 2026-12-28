@@ -1,3 +1,4 @@
+// Package mtel records application events. Pass a context.Context through related work to share IDs and select a local emitter.
 package mtel
 
 import (
@@ -14,16 +15,24 @@ import (
 	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
+// Fields holds JSON-compatible body or source values.
 type Fields map[string]any
 
+// Record describes one occurrence. Its context contains the shared IDs active at emission.
 type Record struct {
-	Time    time.Time         `json:"time"`
-	Name    string            `json:"name"`
-	Body    Fields            `json:"body"`
-	Source  Fields            `json:"source"`
+	// Time marks the occurrence in UTC. Capture fills a zero value.
+	Time time.Time `json:"time"`
+	// Name identifies what occurred.
+	Name string `json:"name"`
+	// Body holds values specific to this occurrence.
+	Body Fields `json:"body"`
+	// Source describes where the event originated.
+	Source Fields `json:"source"`
+	// Context holds shared string fields for related work.
 	Context map[string]string `json:"context"`
 }
 
+// AddContext fills a missing key without changing the original context map.
 func (r *Record) AddContext(key, value string) {
 	if _, exists := r.Context[key]; exists {
 		return
@@ -34,6 +43,7 @@ func (r *Record) AddContext(key, value string) {
 	r.Context = fields
 }
 
+// Emitter combines source defaults with a destination. Use New for an independent emitter.
 type Emitter struct {
 	source Fields
 	sink   Sink
@@ -41,14 +51,17 @@ type Emitter struct {
 
 var current atomic.Pointer[Emitter]
 
+// Init installs a process default with a service source field. It returns an error if the sink is nil or a default already exists.
 func Init(service string, sink Sink) error {
 	return SetDefault(New(Fields{"service": service}, sink))
 }
 
+// Default returns the process emitter, or nil before initialization.
 func Default() *Emitter {
 	return current.Load()
 }
 
+// SetDefault installs a configured emitter once. A nil emitter or sink is invalid.
 func SetDefault(e *Emitter) error {
 	if e == nil {
 		return errors.New("mtel: default emitter cannot be nil")
@@ -62,16 +75,19 @@ func SetDefault(e *Emitter) error {
 	return nil
 }
 
+// New creates an emitter without installing it as the default. It copies the top level of source.
 func New(source Fields, sink Sink) *Emitter {
 	return &Emitter{source: maps.Clone(source), sink: sink}
 }
 
 type emitterKey struct{}
 
+// WithEmitter selects e for events using the returned context, preserving the current IDs.
 func WithEmitter(ctx context.Context, e *Emitter) context.Context {
 	return context.WithValue(ctx, emitterKey{}, e)
 }
 
+// EmitterFromContext returns the local emitter or falls back to Default.
 func EmitterFromContext(ctx context.Context) *Emitter {
 	if e, _ := ctx.Value(emitterKey{}).(*Emitter); e != nil {
 		return e
@@ -79,6 +95,7 @@ func EmitterFromContext(ctx context.Context) *Emitter {
 	return Default()
 }
 
+// With returns a child context with a new or replacement value. The parent keeps its original value.
 func With(ctx context.Context, key, value string) context.Context {
 	b := bridge.Fields(ctx)
 	b.Values = maps.Clone(b.Values)
@@ -93,15 +110,18 @@ func With(ctx context.Context, key, value string) context.Context {
 	return context.WithValue(ctx, bridge.FieldsKey{}, b)
 }
 
+// Get looks up a shared field. The boolean distinguishes an empty value from an absent key.
 func Get(ctx context.Context, key string) (string, bool) {
 	v, ok := bridge.Fields(ctx).Values[key]
 	return v, ok
 }
 
+// Event records an occurrence with the local or default emitter. With neither configured it does nothing.
 func Event(ctx context.Context, name string, body Fields) {
 	EmitterFromContext(ctx).emit(ctx, name, body)
 }
 
+// Event uses e for this event and inherits shared fields from ctx.
 func (e *Emitter) Event(ctx context.Context, name string, body Fields) {
 	e.emit(ctx, name, body)
 }
@@ -140,6 +160,7 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 	e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true)
 }
 
+// Capture delivers an existing record, filling missing time, source and context from the clock, emitter and ctx.
 func (e *Emitter) Capture(ctx context.Context, r Record) {
 	sink := e.selectSink(ctx, r.Name)
 	if sink == nil {

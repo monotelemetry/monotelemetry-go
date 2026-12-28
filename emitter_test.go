@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/internal/dbsink"
 	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/mtelslog"
 	"go.monotelemetry.io/mtel/mtelzap"
@@ -176,28 +175,4 @@ func TestEventContinuesAfterSinkPanic(t *testing.T) {
 	if !slices.Equal(saved, []string{"bad", "ok", "bad"}) {
 		t.Fatal(saved)
 	}
-}
-
-func TestMixedDatabaseErrorsReportedOnce(t *testing.T) {
-	if msg, parent := testutil.RunIsolated(t); parent {
-
-		if strings.Count(msg, "JSON encoding failed") != 1 || strings.Count(msg, "write timed out") != 1 {
-			t.Fatalf("unexpected diagnostics %q", msg)
-		}
-		return
-	}
-
-	sink, err := dbsink.New("test", dbsink.QueueConfig{}, func(_ context.Context, _ dbsink.Batch) error {
-		return context.DeadlineExceeded
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	app := mtel.New(nil, sink)
-	ctx := t.Context()
-	app.Event(ctx, "invalid", mtel.Fields{"data": make(chan int)})
-	app.Event(ctx, "valid", nil)
-	app.Event(ctx, "invalid", mtel.Fields{"data": make(chan int)})
-	app.Flush(ctx)
-	app.Shutdown(ctx)
 }

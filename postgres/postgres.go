@@ -1,3 +1,4 @@
+// Package postgres batches events for PostgreSQL. Create the destination table before recording and shut down the emitter before closing the client.
 package postgres
 
 import (
@@ -9,13 +10,18 @@ import (
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
+// Sink queues events for PostgreSQL. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
 type Sink = dbsink.Sink
+
+// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
 type QueueConfig = dbsink.QueueConfig
 
+// New creates a sink from an open database and a table name.
 func New(db *sql.DB, table string) (*Sink, error) {
 	return NewWithQueue(db, table, QueueConfig{})
 }
 
+// NewWithQueue creates a sink from an open database and a table name with explicit buffering limits.
 func NewWithQueue(db *sql.DB, table string, config QueueConfig) (*Sink, error) {
 	if db == nil {
 		return nil, errors.New("postgres: missing database connection")

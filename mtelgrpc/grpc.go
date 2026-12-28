@@ -1,3 +1,4 @@
+// Package mtelgrpc propagates Baggage and Trace Context on trusted gRPC connections.
 package mtelgrpc
 
 import (
@@ -12,10 +13,12 @@ type handler struct {
 	client bool
 }
 
+// NewServerHandler extracts incoming metadata into the RPC context.
 func NewServerHandler() stats.Handler {
 	return handler{}
 }
 
+// NewClientHandler adds propagation metadata from each outgoing RPC context.
 func NewClientHandler() stats.Handler {
 	return handler{client: true}
 }
