@@ -32,9 +32,9 @@ type Record struct {
 	Context map[string]string `json:"context"`
 }
 
-// AddContext fills a missing key without changing the original context map.
+// AddContext fills a missing, non-empty key without changing the original context map.
 func (r *Record) AddContext(key, value string) {
-	if _, exists := r.Context[key]; exists {
+	if _, exists := r.Context[key]; key == "" || exists {
 		return
 	}
 	fields := make(map[string]string, len(r.Context)+1)
@@ -95,8 +95,11 @@ func EmitterFromContext(ctx context.Context) *Emitter {
 	return Default()
 }
 
-// With returns a child context with a new or replacement value. The parent keeps its original value.
+// With returns a child context with a new or replacement value. An empty key leaves ctx unchanged.
 func With(ctx context.Context, key, value string) context.Context {
+	if key == "" {
+		return ctx
+	}
 	b := bridge.Fields(ctx)
 	b.Values = maps.Clone(b.Values)
 	if b.Values == nil {
@@ -154,7 +157,7 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 				body = maps.Clone(body)
 				copied = true
 			}
-			body[key] = v.Error()
+			body[key] = bridge.ErrorText(v)
 		}
 	}
 	e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true)
@@ -186,10 +189,14 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	meta := bridge.Fields(ctx).Values
 	inherited := make(map[string]string, len(meta)+len(r.Context))
 	maps.Copy(inherited, meta)
-	maps.Copy(inherited, r.Context)
+	for key, value := range r.Context {
+		if key != "" {
+			inherited[key] = value
+		}
+	}
 	r.Context = inherited
 	if r.Body == nil {
 		r.Body = Fields{}
 	}
-	deliver(context.WithValue(ctx, bridge.Suppress{}, true), sink, r)
+	sink.Emit(context.WithValue(ctx, bridge.Suppress{}, true), r)
 }

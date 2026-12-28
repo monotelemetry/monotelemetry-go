@@ -35,7 +35,6 @@ func MultiSink(sinks ...Sink) Sink {
 }
 
 func selectSink(sink Sink, name string) Sink {
-	defer isolate("sink failed to filter an event")
 	switch s := sink.(type) {
 	case nameFilter:
 		if !s.accepts(name) {
@@ -77,18 +76,7 @@ func (s multiSink) emit(ctx context.Context, r Record) {
 		branch.Source = cloneFields(r.Source)
 		branch.Body = cloneFields(r.Body)
 		branch.Context = maps.Clone(r.Context)
-		deliver(ctx, next, branch)
-	}
-}
-
-func deliver(ctx context.Context, sink Sink, record Record) {
-	defer isolate("sink failed to emit an event")
-	sink.Emit(ctx, record)
-}
-
-func isolate(message string) {
-	if recover() != nil {
-		bridge.Warn(message)
+		next.Emit(ctx, branch)
 	}
 }
 
@@ -232,7 +220,6 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 	seen := make(map[Sink]bool)
 	var visit func(Sink)
 	visit = func(s Sink) {
-		defer isolate("sink failed to finish pending writes")
 		switch sink := s.(type) {
 		case multiSink:
 			for _, child := range sink {

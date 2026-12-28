@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
+  validate:
     if: github.event.deleted == false
     runs-on: ubuntu-24.04
     steps:
@@ -59,7 +59,7 @@ jobs:
             module="$module/$major"
           fi
           test "$(go list -m)" = "$module"
-      - run: go mod verify
-      - run: go test -race -mod=readonly ./...
-      - run: go test -race -mod=readonly ./...
-        working-directory: integration
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/ci.yml

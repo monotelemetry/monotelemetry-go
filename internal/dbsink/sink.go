@@ -3,7 +3,6 @@ package dbsink
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -65,7 +64,7 @@ func New(backend string, config QueueConfig, write func(context.Context, Batch) 
 	return s, nil
 }
 
-const maxBatchBytes = 4 << 20
+const targetBatchBytes = 4 << 20
 
 // Emit queues a JSON record without waiting for the database. A full queue drops the new record.
 func (s *Sink) Emit(_ context.Context, r mtel.Record) {
@@ -82,13 +81,13 @@ func (s *Sink) Emit(_ context.Context, r mtel.Record) {
 	if r.Body == nil {
 		r.Body = mtel.Fields{}
 	}
-	row, err := json.Marshal(r)
+	row, err := bridge.Marshal(r)
 	if err != nil {
 		bridge.Warn(s.backend + " dropped an event because JSON encoding failed")
 		return
 	}
 	size := len(row) + 1
-	if size > maxBatchBytes || size > s.maxBytes {
+	if size > s.maxBytes {
 		bridge.Warn(s.backend + " dropped an oversized event (byte limit)")
 		return
 	}
@@ -182,10 +181,14 @@ func writeReason(err error) string {
 		case "42501":
 			return "permission denied, SQLSTATE 42501"
 		}
-	case strings.HasPrefix(err.Error(), "Catalog Error: Table with name ") && strings.Contains(err.Error(), "does not exist"):
-		return "table does not exist"
-	case err.Error() == "sql: database is closed":
-		return "database is closed"
+	default:
+		message, _ := bridge.ErrorText(err).(string)
+		if strings.HasPrefix(message, "Catalog Error: Table with name ") && strings.Contains(message, "does not exist") {
+			return "table does not exist"
+		}
+		if message == "sql: database is closed" {
+			return "database is closed"
+		}
 	}
 	return ""
 }
@@ -197,11 +200,6 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 	size := 0
 	var timer <-chan time.Time
 	send := func() {
-		defer func() {
-			if recover() != nil {
-				bridge.WarnBatch(s.backend+" batch write failed (writer panicked)", len(rows))
-			}
-		}()
 		target, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := write(target, rows); err != nil {
@@ -226,7 +224,7 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		size = 0
 	}
 	add := func(row []byte) {
-		if size+len(row)+1 > maxBatchBytes {
+		if len(rows) > 0 && size+len(row)+1 > targetBatchBytes {
 			flush()
 		}
 		if len(rows) == 0 {
@@ -234,7 +232,7 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		}
 		rows = append(rows, row)
 		size += len(row) + 1
-		if len(rows) == cap(rows) {
+		if len(rows) == cap(rows) || size >= targetBatchBytes {
 			flush()
 		}
 	}

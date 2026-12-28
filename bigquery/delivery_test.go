@@ -77,9 +77,9 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 	s.Shutdown(t.Context())
 }
 
-func TestWriterPanicDoesNotStopDelivery(t *testing.T) {
+func TestWriteErrorDoesNotStopDelivery(t *testing.T) {
 	if msg, parent := testutil.RunIsolated(t); parent {
-		if strings.Count(msg, "writer panicked") != 1 || strings.Contains(msg, "private") {
+		if strings.Count(msg, "batch write failed") != 1 || strings.Contains(msg, "private") {
 			t.Fatalf("unexpected diagnostics %q", msg)
 		}
 		return
@@ -89,7 +89,7 @@ func TestWriterPanicDoesNotStopDelivery(t *testing.T) {
 		defer req.Body.Close()
 		calls++
 		if calls == 1 {
-			panic("private details")
+			return nil, errors.New("private details")
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})}, "demo-project.app.events")

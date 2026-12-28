@@ -140,7 +140,12 @@ func TestAppend(t *testing.T) {
 	row.Context["user_id"] = "changed"
 	emitter.Event(t.Context(), "empty", nil)
 	emitter.Event(ctx, "request.canceled", nil)
-	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": math.NaN()})
+	type reading struct {
+		N  float64 `json:"n"`
+		OK bool    `json:"ok"`
+	}
+	emitter.Event(t.Context(), "sample", mtel.Fields{"n": math.NaN(), "value": reading{N: math.Inf(1), OK: true}})
+	emitter.Event(t.Context(), "invalid", mtel.Fields{"n": make(chan int)})
 	sink.Flush(t.Context())
 	emitter.Shutdown(t.Context())
 	if len(batches) != 1 {
@@ -155,11 +160,14 @@ func TestAppend(t *testing.T) {
 			"count":  json.Number("9223372036854775807"), "note": "a\nb",
 		},
 	}
-	if len(rows) != 3 || !reflect.DeepEqual(rows[0], want) || rows[1].Name != "empty" || rows[1].Body == nil || rows[1].Context == nil {
+	if len(rows) != 4 || !reflect.DeepEqual(rows[0], want) || rows[1].Name != "empty" || rows[1].Body == nil || rows[1].Context == nil {
 		t.Fatalf("unexpected rows %#v", rows)
 	}
 	if rows[2].Name != "request.canceled" || rows[2].Context["post_id"] != "P1" {
 		t.Fatalf("lost the canceled request context: %#v", rows[2])
+	}
+	if rows[3].Name != "sample" || !reflect.DeepEqual(rows[3].Body, mtel.Fields{"n": nil, "value": map[string]any{"n": nil, "ok": true}}) {
+		t.Fatalf("unexpected measurement: %#v", rows[3])
 	}
 }
 

@@ -3,9 +3,11 @@ package mtel_test
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/testutil"
@@ -37,6 +39,31 @@ func TestDefaultOnce(t *testing.T) {
 	mtel.Event(t.Context(), "c", nil)
 	if !slices.Equal(events, []string{"local", "default", "default"}) {
 		t.Fatal(events)
+	}
+}
+
+func TestContextIgnoresEmptyKeysAndKeepsEmptyValues(t *testing.T) {
+	ctx := mtel.With(mtel.With(t.Context(), "region", ""), "", "ignored")
+	if _, ok := mtel.Get(ctx, ""); ok {
+		t.Fatal("empty key was bound")
+	}
+	if region, ok := mtel.Get(ctx, "region"); !ok || region != "" {
+		t.Fatal("empty value was lost")
+	}
+	record := mtel.Record{Name: "file.uploaded"}
+	record.AddContext("", "ignored")
+	record.AddContext("project_id", "")
+	if !maps.Equal(record.Context, map[string]string{"project_id": ""}) {
+		t.Fatal(record.Context)
+	}
+	record.Context[""] = "original"
+	var got map[string]string
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		got = maps.Clone(r.Context)
+	}))
+	app.Capture(ctx, record)
+	if !maps.Equal(got, map[string]string{"project_id": "", "region": ""}) || record.Context[""] != "original" {
+		t.Fatal(got, record.Context)
 	}
 }
 
@@ -130,23 +157,63 @@ func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 	check.Emit(t.Context(), mtel.Record{Source: source, Body: body})
 }
 
-func TestTerminalDistinguishesLogSeverityFromEventFields(t *testing.T) {
+func TestMultiSinkSeparatesBodyAndSourceWithSharedInput(t *testing.T) {
+	labels := map[string]string{"role": "uploader"}
+	var seen [][2]string
+	output := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		body := r.Body["labels"].(map[string]string)
+		source := r.Source["labels"].(map[string]string)
+		seen = append(seen, [2]string{body["role"], source["role"]})
+	})
+	redact := mtel.MapSink(output, func(_ context.Context, r mtel.Record) mtel.Record {
+		delete(r.Body["labels"].(map[string]string), "role")
+		return r
+	})
+	app := mtel.New(mtel.Fields{"labels": labels}, mtel.MultiSink(redact, output))
+	app.Event(t.Context(), "file.uploaded", mtel.Fields{"labels": labels})
+	if !slices.Equal(seen, [][2]string{{"", "uploader"}, {"uploader", "uploader"}}) || labels["role"] != "uploader" {
+		t.Fatal(seen, labels)
+	}
+}
+
+func TestTerminalPrintsRepeatedFieldNames(t *testing.T) {
 	if output, parent := testutil.RunIsolated(t); parent {
-		if !strings.Contains(output, " EVENT comment.posted level=\"user\" note=\"a\\nb\" component=\"api\" post_id=\"P42\"\n") {
+		if !strings.HasPrefix(output, "2026-12-28T06:59:45.879Z comment.posted note=\"a\\nb\" post_id=\"local\" post_id=\"P42\"\n") {
 			t.Fatal(output)
 		}
-		if !strings.Contains(output, "\x1b[33mWARN \x1b[0m comment.posted level=\"user\"") || !strings.Contains(output, "service=\"comments\"") {
+		if !strings.Contains(output, "\x1b[1;32mcomment.posted\x1b[0m") || strings.Contains(output, "WARN ") {
+			t.Fatal(output)
+		}
+		if !strings.Contains(output, "level=\x1b[0m\"WARN\"") || !strings.Contains(output, "\x1b[2mservice=\x1b[0m\"comments\"") {
 			t.Fatal(output)
 		}
 		return
 	}
 	plain := mtel.TerminalSink{Color: new(false)}
 	plain.Emit(t.Context(), mtel.Record{
+		Time:    time.Date(2026, 12, 28, 14, 59, 45, 879123456, time.FixedZone("HKT", 8*60*60)),
 		Name:    "comment.posted",
-		Body:    mtel.Fields{"level": "user", "note": "a\nb"},
-		Source:  mtel.Fields{"service": "comments", "component": "api"},
+		Body:    mtel.Fields{"post_id": "local", "note": "a\nb"},
+		Source:  mtel.Fields{"service": "comments", "component": "api", "code_location": "main.go:15"},
 		Context: map[string]string{"post_id": "P42"},
 	})
 	app := mtel.New(mtel.Fields{"service": "comments"}, mtel.TerminalSink{ShowSource: true, Color: new(true)})
-	slog.New(mtelslog.New(app)).Warn("posted", "event_name", "comment.posted", "level", "user")
+	slog.New(mtelslog.New(app)).Warn("posted", "event_name", "comment.posted")
+}
+
+func TestFormattingPanicPreservesOtherFields(t *testing.T) {
+	var delivered int
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		delivered++
+		if value, ok := r.Body["cause"]; !ok || value != nil || r.Body["attempt"] != "first" {
+			t.Fatal(r.Body)
+		}
+	}))
+	app.Event(t.Context(), "failed", mtel.Fields{"cause": earlyError{}, "attempt": "first"})
+	logger := slog.New(mtelslog.New(app))
+	logger.Info("failed", "cause", earlyError{}, "attempt", "first")
+	logger.Info("failed", "cause", brokenField{}, "attempt", "first")
+	if delivered != 3 {
+		t.Fatalf("delivered %d events, want 3", delivered)
+	}
 }

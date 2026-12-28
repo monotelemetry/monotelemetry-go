@@ -114,7 +114,7 @@ func jsonFields(fields mtel.Fields) (map[string]any, error) {
 	if len(fields) == 0 {
 		return nil, nil
 	}
-	data, err := json.Marshal(fields)
+	data, err := bridge.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}

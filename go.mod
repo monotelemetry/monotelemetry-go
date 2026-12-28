@@ -3,6 +3,7 @@ module go.monotelemetry.io/mtel
 go 1.26.0
 
 require (
+	github.com/go-json-experiment/json v1.27.2
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/log v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0

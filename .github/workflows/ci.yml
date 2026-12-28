@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -54,8 +55,20 @@ jobs:
       - name: Apply the BigQuery schema
         run: |
           jq -Rs '{query: ., useLegacySql: false, defaultDataset: {projectId: "mtel-local", datasetId: "telemetry"}}' bigquery/schema.sql |
-            curl --fail-with-body --silent --show-error --json @- "$MTEL_BIGQUERY_EMULATOR/bigquery/v2/projects/mtel-local/queries"
+            curl --retry 5 --retry-connrefused --fail-with-body --silent --show-error --json @- "$MTEL_BIGQUERY_EMULATOR/bigquery/v2/projects/mtel-local/queries" |
+            jq -e '.jobComplete and (.errors == null)'
       - run: go test -race -mod=readonly ./...
+      - name: Run the README example in a separate module
+        run: |
+          module=$(go list -m)
+          cd "$(mktemp -d)"
+          go mod init example.com/uploads
+          go mod edit -replace="$module=$GITHUB_WORKSPACE"
+          awk '/^```go$/ { code = 1; next } code && /^```/ { exit } code' "$GITHUB_WORKSPACE/README.md" > main.go
+          go mod tidy
+          go run -mod=readonly . 2>&1 | tee events
+          grep -F 'file.uploaded' events | grep -Fq 'file_id="F42"'
+          grep -F 'file.indexed' events | grep -Fq 'file_id="F42"'
 
   integration:
     runs-on: ubuntu-24.04

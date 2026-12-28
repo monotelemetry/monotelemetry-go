@@ -1,6 +1,8 @@
 package mtel_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"log"
@@ -174,4 +176,20 @@ func ExampleEmitter_Shutdown() {
 func ExampleTerminalSink_Emit() {
 	sink := mtel.TerminalSink{ShowSource: true}
 	sink.Emit(context.Background(), mtel.Record{Time: time.Now(), Name: "file.uploaded", Source: mtel.Fields{"service": "uploads"}})
+}
+
+func ExampleJSONSink_Emit() {
+	sink := &mtel.JSONSink{}
+	sink.Emit(context.Background(), mtel.Record{Time: time.Unix(0, 0), Name: "file.uploaded"})
+	// Output: {"time":"1970-01-01T00:00:00Z","name":"file.uploaded","body":{},"source":{},"context":{}}
+}
+
+func ExampleJSONSink_Flush() {
+	var output bytes.Buffer
+	sink := &mtel.JSONSink{Writer: bufio.NewWriter(&output)}
+	ctx := context.Background()
+	sink.Emit(ctx, mtel.Record{Time: time.Unix(0, 0), Name: "file.indexed"})
+	sink.Flush(ctx)
+	fmt.Print(output.String())
+	// Output: {"time":"1970-01-01T00:00:00Z","name":"file.indexed","body":{},"source":{},"context":{}}
 }

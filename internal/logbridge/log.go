@@ -27,6 +27,11 @@ func JSONValue(value any) any {
 			return n
 		}
 	}
+	defer func() {
+		if recover() != nil {
+			bridge.Warn("could not format a log field, using null")
+		}
+	}()
 	data, err := json.Marshal(value)
 	if err != nil {
 		return "!ERROR:" + err.Error()
