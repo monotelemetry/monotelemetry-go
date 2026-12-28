@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/bridge"
 	"go.monotelemetry.io/mtel/internal/logbridge"
 )
 
@@ -83,7 +84,7 @@ func put(body mtel.Fields, path []string, a slog.Attr, fields *logbridge.Fields)
 	}
 	err, _ := v.Any().(error)
 	if fields.Field(path, a.Key, err) {
-		body[a.Key] = err.Error()
+		body[a.Key] = bridge.ErrorText(err)
 		return
 	}
 	value := v.Any()

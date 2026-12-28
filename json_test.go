@@ -105,6 +105,10 @@ func (w *recoveringWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type brokenField struct{}
+
+func (brokenField) MarshalJSON() ([]byte, error) { panic("private details") }
+
 func TestJSONSinkIsolatesFailures(t *testing.T) {
 	if text, parent := testutil.RunIsolated(t); parent {
 		if strings.Count(text, "JSONSink write failed") != 1 ||
@@ -117,8 +121,8 @@ func TestJSONSinkIsolatesFailures(t *testing.T) {
 	var delivered int
 	app := mtel.New(nil, mtel.MultiSink(&mtel.JSONSink{Writer: &writer},
 		mtel.SinkFunc(func(context.Context, mtel.Record) { delivered++ })))
-	for range 2 {
-		app.Event(t.Context(), "file.uploaded", mtel.Fields{"invalid": make(chan int)})
+	for _, invalid := range []any{make(chan int), brokenField{}} {
+		app.Event(t.Context(), "file.uploaded", mtel.Fields{"invalid": invalid})
 		app.Event(t.Context(), "file.uploaded", mtel.Fields{"label": "private"})
 	}
 	app.Event(t.Context(), "file.indexed", nil)

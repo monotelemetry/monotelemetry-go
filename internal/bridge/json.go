@@ -12,7 +12,21 @@ import (
 	jsonv1 "github.com/go-json-experiment/json/v1"
 )
 
-func Marshal(value any) ([]byte, error) {
+func ErrorText(err error) any {
+	defer func() {
+		if recover() != nil {
+			Warn("could not format an error")
+		}
+	}()
+	return err.Error()
+}
+
+func Marshal(value any) (data []byte, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("field formatter panicked")
+		}
+	}()
 	return jsonv2.Marshal(value, jsonv1.DefaultOptionsV1(), finiteNumbers)
 }
 

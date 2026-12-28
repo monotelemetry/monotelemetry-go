@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"testing"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/mtelslog"
 	"go.monotelemetry.io/mtel/mtelzap"
 	"go.monotelemetry.io/mtel/opentelemetry"
@@ -143,32 +141,32 @@ func TestFilteredDestinations(t *testing.T) {
 	}
 }
 
-func TestEventContinuesAfterSinkPanic(t *testing.T) {
-	if msg, parent := testutil.RunIsolated(t); parent {
-		if strings.Count(msg, "sink failed to emit an event") != 1 || strings.Contains(msg, "private") {
-			t.Fatalf("unexpected diagnostics %q", msg)
-		}
-		return
-	}
+type panickingSink struct{}
+
+func (panickingSink) Emit(context.Context, mtel.Record) { panic("emit") }
+func (panickingSink) Flush(context.Context)             { panic("flush") }
+func (panickingSink) Shutdown(context.Context)          { panic("shutdown") }
+
+func TestSinkPanicsReachCaller(t *testing.T) {
 	ctx := t.Context()
-	failed := errors.New("private sink details")
-	var saved []string
-	bad := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
-		if r.Name == "bad" {
-			panic(failed)
-		}
-	})
-	good := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
-		saved = append(saved, r.Name)
-	})
-	app := mtel.New(nil, opentelemetry.TraceIDSink(mtel.MultiSink(bad, good)))
-	app.Event(ctx, "bad", nil)
-	app.Event(ctx, "ok", nil)
-	app.Flush(ctx)
-	app.Flush(ctx)
-	app.Event(ctx, "bad", nil)
-	app.Shutdown(ctx)
-	if !slices.Equal(saved, []string{"bad", "ok", "bad"}) {
-		t.Fatal(saved)
+	sink := panickingSink{}
+	app := mtel.New(nil, mtel.MultiSink(sink))
+	byName := mtel.FilterByName(sink, func(string) bool { panic("name") })
+	byEvent := mtel.FilterByEvent(sink, func(mtel.Record) bool { panic("event") })
+	for want, run := range map[string]func(){
+		"name":     func() { mtel.New(nil, byName).Event(ctx, "test", nil) },
+		"event":    func() { mtel.New(nil, byEvent).Event(ctx, "test", nil) },
+		"emit":     func() { app.Event(ctx, "test", nil) },
+		"flush":    func() { app.Flush(ctx) },
+		"shutdown": func() { app.Shutdown(ctx) },
+	} {
+		t.Run(want, func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != want {
+					t.Fatalf("panic = %v, want %q", got, want)
+				}
+			}()
+			run()
+		})
 	}
 }

@@ -181,10 +181,14 @@ func writeReason(err error) string {
 		case "42501":
 			return "permission denied, SQLSTATE 42501"
 		}
-	case strings.HasPrefix(err.Error(), "Catalog Error: Table with name ") && strings.Contains(err.Error(), "does not exist"):
-		return "table does not exist"
-	case err.Error() == "sql: database is closed":
-		return "database is closed"
+	default:
+		message, _ := bridge.ErrorText(err).(string)
+		if strings.HasPrefix(message, "Catalog Error: Table with name ") && strings.Contains(message, "does not exist") {
+			return "table does not exist"
+		}
+		if message == "sql: database is closed" {
+			return "database is closed"
+		}
 	}
 	return ""
 }
@@ -196,11 +200,6 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 	size := 0
 	var timer <-chan time.Time
 	send := func() {
-		defer func() {
-			if recover() != nil {
-				bridge.WarnBatch(s.backend+" batch write failed (writer panicked)", len(rows))
-			}
-		}()
 		target, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := write(target, rows); err != nil {

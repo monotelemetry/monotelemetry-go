@@ -201,13 +201,19 @@ func TestTerminalPrintsRepeatedFieldNames(t *testing.T) {
 	slog.New(mtelslog.New(app)).Warn("posted", "event_name", "comment.posted")
 }
 
-func TestErrorFormattingPanicPreservesOtherFields(t *testing.T) {
-	var got mtel.Fields
+func TestFormattingPanicPreservesOtherFields(t *testing.T) {
+	var delivered int
 	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
-		got = r.Body
+		delivered++
+		if value, ok := r.Body["cause"]; !ok || value != nil || r.Body["attempt"] != "first" {
+			t.Fatal(r.Body)
+		}
 	}))
-	app.Event(t.Context(), "failed", mtel.Fields{"cause": earlyError{}, "attempt": 1})
-	if value, ok := got["cause"]; !ok || value != nil || got["attempt"] != 1 {
-		t.Fatal(got)
+	app.Event(t.Context(), "failed", mtel.Fields{"cause": earlyError{}, "attempt": "first"})
+	logger := slog.New(mtelslog.New(app))
+	logger.Info("failed", "cause", earlyError{}, "attempt", "first")
+	logger.Info("failed", "cause", brokenField{}, "attempt", "first")
+	if delivered != 3 {
+		t.Fatalf("delivered %d events, want 3", delivered)
 	}
 }
