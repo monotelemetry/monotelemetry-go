@@ -157,10 +157,15 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 				body = maps.Clone(body)
 				copied = true
 			}
-			body[key] = v.Error()
+			body[key] = errorText(v)
 		}
 	}
 	e.capture(ctx, sink, Record{Name: name, Body: body, Source: source}, true)
+}
+
+func errorText(err error) any {
+	defer isolate("could not format an error field, using null")
+	return err.Error()
 }
 
 // Capture delivers an existing record, filling missing time, source and context from the clock, emitter and ctx.

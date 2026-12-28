@@ -37,7 +37,7 @@ func main() {
 }
 ```
 
-Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `context.project_id="P7"` and `context.file_id="F42"`.
+Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `project_id="P7"` and `file_id="F42"`.
 
 - **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
@@ -79,7 +79,7 @@ func main() {
 }
 ```
 
-Run `go run .` again. Both events should still carry `context.project_id="P7"` and `context.file_id="F42"`.
+Run `go run .` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
 
 ## Choose a destination
 

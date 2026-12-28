@@ -176,15 +176,15 @@ func TestMultiSinkSeparatesBodyAndSourceWithSharedInput(t *testing.T) {
 	}
 }
 
-func TestTerminalKeepsBodyAndContextDistinct(t *testing.T) {
+func TestTerminalPrintsRepeatedFieldNames(t *testing.T) {
 	if output, parent := testutil.RunIsolated(t); parent {
-		if !strings.HasPrefix(output, "2026-12-28T06:59:45.879Z comment.posted note=\"a\\nb\" post_id=\"local\" context.post_id=\"P42\"\n") {
+		if !strings.HasPrefix(output, "2026-12-28T06:59:45.879Z comment.posted note=\"a\\nb\" post_id=\"local\" post_id=\"P42\"\n") {
 			t.Fatal(output)
 		}
 		if !strings.Contains(output, "\x1b[1;32mcomment.posted\x1b[0m") || strings.Contains(output, "WARN ") {
 			t.Fatal(output)
 		}
-		if !strings.Contains(output, "level=\x1b[0m\"WARN\"") || !strings.Contains(output, "source.service=\x1b[0m\"comments\"") {
+		if !strings.Contains(output, "level=\x1b[0m\"WARN\"") || !strings.Contains(output, "\x1b[2mservice=\x1b[0m\"comments\"") {
 			t.Fatal(output)
 		}
 		return
@@ -199,4 +199,15 @@ func TestTerminalKeepsBodyAndContextDistinct(t *testing.T) {
 	})
 	app := mtel.New(mtel.Fields{"service": "comments"}, mtel.TerminalSink{ShowSource: true, Color: new(true)})
 	slog.New(mtelslog.New(app)).Warn("posted", "event_name", "comment.posted")
+}
+
+func TestErrorFormattingPanicPreservesOtherFields(t *testing.T) {
+	var got mtel.Fields
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		got = r.Body
+	}))
+	app.Event(t.Context(), "failed", mtel.Fields{"cause": earlyError{}, "attempt": 1})
+	if value, ok := got["cause"]; !ok || value != nil || got["attempt"] != 1 {
+		t.Fatal(got)
+	}
 }

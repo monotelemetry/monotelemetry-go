@@ -416,10 +416,10 @@ func TestCommentsAcrossServices(t *testing.T) {
 		t.Fatal(string(output))
 	}
 	for i, want := range [][]string{
-		{" comment.posted ", "source.service=\"comments\"", "characters=128", "mentions=2"},
-		{" notification.sent ", "source.service=\"notifications\"", "recipient_id=\"U2\""},
+		{" comment.posted ", "service=\"comments\"", "characters=128", "mentions=2"},
+		{" notification.sent ", "service=\"notifications\"", "recipient_id=\"U2\""},
 	} {
-		for _, field := range append(want, "context.user_id=\"U7\"", "context.post_id=\"P42\"", "context.comment_id=\"C9\"") {
+		for _, field := range append(want, "user_id=\"U7\"", "post_id=\"P42\"", "comment_id=\"C9\"") {
 			if !strings.Contains(lines[i], field) {
 				t.Fatalf("missing %s in %s", field, lines[i])
 			}

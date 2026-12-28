@@ -12,10 +12,10 @@ import (
 	"golang.org/x/term"
 )
 
-// TerminalSink writes UTC time, event name, body and context.* fields to standard error.
+// TerminalSink writes UTC time, event name, body and context fields to standard error.
 // The zero value hides source fields and detects terminal color support.
 type TerminalSink struct {
-	// ShowSource includes source.* fields, including the caller location.
+	// ShowSource includes source fields, including the caller location.
 	ShowSource bool
 	// Color overrides terminal and NO_COLOR detection when non-nil.
 	Color *bool
@@ -42,10 +42,9 @@ func (s TerminalSink) Emit(_ context.Context, r Record) {
 	line.WriteString(accent)
 	line.WriteString(terminalLabel(r.Name))
 	line.WriteString(reset)
-	field := func(prefix, key string, value any) {
+	field := func(key string, value any) {
 		line.WriteByte(' ')
 		line.WriteString(dim)
-		line.WriteString(prefix)
 		line.WriteString(terminalLabel(key))
 		line.WriteByte('=')
 		line.WriteString(reset)
@@ -58,15 +57,15 @@ func (s TerminalSink) Emit(_ context.Context, r Record) {
 		line.Write(data)
 	}
 	for _, key := range slices.Sorted(maps.Keys(r.Body)) {
-		field("", key, r.Body[key])
+		field(key, r.Body[key])
 	}
 	if s.ShowSource {
 		for _, key := range slices.Sorted(maps.Keys(r.Source)) {
-			field("source.", key, r.Source[key])
+			field(key, r.Source[key])
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(r.Context)) {
-		field("context.", key, r.Context[key])
+		field(key, r.Context[key])
 	}
 	line.WriteByte('\n')
 	_, _ = os.Stderr.WriteString(line.String())
