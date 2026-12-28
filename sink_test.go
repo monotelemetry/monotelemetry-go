@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/testutil"
@@ -130,23 +131,27 @@ func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 	check.Emit(t.Context(), mtel.Record{Source: source, Body: body})
 }
 
-func TestTerminalDistinguishesLogSeverityFromEventFields(t *testing.T) {
+func TestTerminalKeepsBodyAndContextDistinct(t *testing.T) {
 	if output, parent := testutil.RunIsolated(t); parent {
-		if !strings.Contains(output, " EVENT comment.posted level=\"user\" note=\"a\\nb\" component=\"api\" post_id=\"P42\"\n") {
+		if !strings.HasPrefix(output, "2026-12-28T06:59:45.879Z comment.posted note=\"a\\nb\" post_id=\"local\" context.post_id=\"P42\"\n") {
 			t.Fatal(output)
 		}
-		if !strings.Contains(output, "\x1b[33mWARN \x1b[0m comment.posted level=\"user\"") || !strings.Contains(output, "service=\"comments\"") {
+		if !strings.Contains(output, "\x1b[1;32mcomment.posted\x1b[0m") || strings.Contains(output, "WARN ") {
+			t.Fatal(output)
+		}
+		if !strings.Contains(output, "level=\x1b[0m\"WARN\"") || !strings.Contains(output, "source.service=\x1b[0m\"comments\"") {
 			t.Fatal(output)
 		}
 		return
 	}
 	plain := mtel.TerminalSink{Color: new(false)}
 	plain.Emit(t.Context(), mtel.Record{
+		Time:    time.Date(2026, 12, 28, 14, 59, 45, 879123456, time.FixedZone("HKT", 8*60*60)),
 		Name:    "comment.posted",
-		Body:    mtel.Fields{"level": "user", "note": "a\nb"},
-		Source:  mtel.Fields{"service": "comments", "component": "api"},
+		Body:    mtel.Fields{"post_id": "local", "note": "a\nb"},
+		Source:  mtel.Fields{"service": "comments", "component": "api", "code_location": "main.go:15"},
 		Context: map[string]string{"post_id": "P42"},
 	})
 	app := mtel.New(mtel.Fields{"service": "comments"}, mtel.TerminalSink{ShowSource: true, Color: new(true)})
-	slog.New(mtelslog.New(app)).Warn("posted", "event_name", "comment.posted", "level", "user")
+	slog.New(mtelslog.New(app)).Warn("posted", "event_name", "comment.posted")
 }

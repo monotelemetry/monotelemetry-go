@@ -79,11 +79,7 @@ func TestScopedAdapterEmitters(t *testing.T) {
 
 func TestEnvelopeFieldOrder(t *testing.T) {
 	var buf bytes.Buffer
-	app := mtel.New(mtel.Fields{"service": "checkout"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
-		if err := json.NewEncoder(&buf).Encode(r); err != nil {
-			t.Error(err)
-		}
-	}))
+	app := mtel.New(mtel.Fields{"service": "checkout"}, &mtel.JSONSink{Writer: &buf})
 	ctx := mtel.With(t.Context(), "order_id", "ord_42")
 	app.Event(ctx, "order.created", mtel.Fields{"items": 3})
 	dec := json.NewDecoder(&buf)

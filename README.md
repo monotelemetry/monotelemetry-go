@@ -26,7 +26,7 @@ import (
 )
 
 func main() {
-	if err := mtel.Init("uploads", mtel.TerminalSink{ShowSource: true}); err != nil {
+	if err := mtel.Init("uploads", mtel.TerminalSink{}); err != nil {
 		log.Fatal(err)
 	}
 
@@ -37,10 +37,10 @@ func main() {
 }
 ```
 
-Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `service="uploads"`, `project_id="P7"` and `file_id="F42"`.
+Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `context.project_id="P7"` and `context.file_id="F42"`.
 
 - **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
-- **Source** describes where the event came from. The emitter supplies `service`.
+- **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. Each call to `mtel.With` returns a new context. Pass it to the code that records related events.
 
 ## Carry IDs into a goroutine
@@ -79,11 +79,13 @@ func main() {
 }
 ```
 
-Run `go run .` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
+Run `go run .` again. Both events should still carry `context.project_id="P7"` and `context.file_id="F42"`.
 
 ## Choose a destination
 
-Pass a sink to `mtel.Init` once at startup. `mtel.TerminalSink` writes to standard error. To store events, [create the table and choose a database sink](https://monotelemetry.io/docs/sdk/go#database-sinks).
+Pass a sink to `mtel.Init` once at startup. `mtel.TerminalSink` writes a summary to standard error. Use `&mtel.JSONSink{}` for [JSON Lines](https://monotelemetry.io/docs/sdk/go#json-lines) on standard output.
+
+To store events, [create the table and choose a database sink](https://monotelemetry.io/docs/sdk/go#database-sinks).
 
 For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Delivery failures go to standard error.
 

@@ -192,11 +192,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 
 func TestHTTPRedirectsAndJSON(t *testing.T) {
 	var out bytes.Buffer
-	receiver := mtel.New(mtel.Fields{"service": "receiver"}, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
-		if err := json.NewEncoder(&out).Encode(r); err != nil {
-			t.Error(err)
-		}
-	}))
+	receiver := mtel.New(mtel.Fields{"service": "receiver"}, &mtel.JSONSink{Writer: &out})
 	target := httptest.NewServer(mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receiver.Event(r.Context(), "request.received", nil)
 	})))
@@ -420,10 +416,10 @@ func TestCommentsAcrossServices(t *testing.T) {
 		t.Fatal(string(output))
 	}
 	for i, want := range [][]string{
-		{"EVENT comment.posted", "service=\"comments\"", "characters=128", "mentions=2"},
-		{"EVENT notification.sent", "service=\"notifications\"", "recipient_id=\"U2\""},
+		{" comment.posted ", "source.service=\"comments\"", "characters=128", "mentions=2"},
+		{" notification.sent ", "source.service=\"notifications\"", "recipient_id=\"U2\""},
 	} {
-		for _, field := range append(want, "user_id=\"U7\"", "post_id=\"P42\"", "comment_id=\"C9\"") {
+		for _, field := range append(want, "context.user_id=\"U7\"", "context.post_id=\"P42\"", "context.comment_id=\"C9\"") {
 			if !strings.Contains(lines[i], field) {
 				t.Fatalf("missing %s in %s", field, lines[i])
 			}
