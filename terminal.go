@@ -2,7 +2,6 @@ package mtel
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -77,7 +76,7 @@ func (s TerminalSink) line(ctx context.Context, r Record, color bool) string {
 		line.WriteByte(' ')
 		line.WriteString(terminalLabel(key))
 		line.WriteByte('=')
-		data, err := json.Marshal(value)
+		data, err := bridge.Marshal(value)
 		if err != nil {
 			bridge.Warn("TerminalSink could not serialize a field, using null")
 			line.WriteString("null")

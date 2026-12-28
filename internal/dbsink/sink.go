@@ -3,7 +3,6 @@ package dbsink
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -65,7 +64,7 @@ func New(backend string, config QueueConfig, write func(context.Context, Batch) 
 	return s, nil
 }
 
-const maxBatchBytes = 4 << 20
+const targetBatchBytes = 4 << 20
 
 // Emit queues a JSON record without waiting for the database. A full queue drops the new record.
 func (s *Sink) Emit(_ context.Context, r mtel.Record) {
@@ -82,13 +81,13 @@ func (s *Sink) Emit(_ context.Context, r mtel.Record) {
 	if r.Body == nil {
 		r.Body = mtel.Fields{}
 	}
-	row, err := json.Marshal(r)
+	row, err := bridge.Marshal(r)
 	if err != nil {
 		bridge.Warn(s.backend + " dropped an event because JSON encoding failed")
 		return
 	}
 	size := len(row) + 1
-	if size > maxBatchBytes || size > s.maxBytes {
+	if size > s.maxBytes {
 		bridge.Warn(s.backend + " dropped an oversized event (byte limit)")
 		return
 	}
@@ -226,7 +225,7 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		size = 0
 	}
 	add := func(row []byte) {
-		if size+len(row)+1 > maxBatchBytes {
+		if len(rows) > 0 && size+len(row)+1 > targetBatchBytes {
 			flush()
 		}
 		if len(rows) == 0 {
@@ -234,7 +233,7 @@ func (s *Sink) run(write func(context.Context, Batch) error) {
 		}
 		rows = append(rows, row)
 		size += len(row) + 1
-		if len(rows) == cap(rows) {
+		if len(rows) == cap(rows) || size >= targetBatchBytes {
 			flush()
 		}
 	}
