@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.monotelemetry.io/mtel/internal/bridge"
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
@@ -52,7 +53,10 @@ func NewWithQueue(client *http.Client, table string, config QueueConfig) (*Sink,
 		type row struct {
 			JSON fields `json:"json"`
 		}
-		rows := make([]row, 0, len(batch))
+		const limit = 9_500_000
+		const prefix = `{"rows":[`
+		const suffix = `]}`
+		var payload []byte
 		for _, data := range batch {
 			var event struct {
 				Time                  time.Time
@@ -62,40 +66,62 @@ func NewWithQueue(client *http.Client, table string, config QueueConfig) (*Sink,
 			if err := json.Unmarshal(data, &event); err != nil {
 				return err
 			}
-			rows = append(rows, row{JSON: fields{
+			encoded, err := json.Marshal(row{JSON: fields{
 				Time:    event.Time.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
 				Name:    event.Name,
 				Body:    string(event.Body),
 				Source:  string(event.Source),
 				Context: string(event.Context),
 			}})
+			if err != nil {
+				return err
+			}
+			if len(prefix)+len(encoded)+len(suffix) > limit {
+				bridge.Warn("BigQuery dropped an oversized event (row limit)")
+				continue
+			}
+			if len(payload)+1+len(encoded)+len(suffix) > limit {
+				if err := send(ctx, &transport, url, append(payload, suffix...)); err != nil {
+					return err
+				}
+				payload = nil
+			}
+			if len(payload) == 0 {
+				payload = append(payload, prefix...)
+			} else {
+				payload = append(payload, ',')
+			}
+			payload = append(payload, encoded...)
 		}
-		payload, err := json.Marshal(map[string]any{"rows": rows})
-		if err != nil {
-			return err
+		if len(payload) == 0 {
+			return nil
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := transport.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return dbsink.Rejection(fmt.Sprintf("rejected the batch (HTTP %d)", resp.StatusCode))
-		}
-		var result struct {
-			Errors []json.RawMessage `json:"insertErrors"`
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&result); err != nil {
-			return err
-		}
-		if len(result.Errors) > 0 {
-			return dbsink.Rejection("rejected one or more rows in the batch")
-		}
-		return nil
+		return send(ctx, &transport, url, append(payload, suffix...))
 	})
+}
+
+func send(ctx context.Context, transport *http.Client, url string, payload []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := transport.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return dbsink.Rejection(fmt.Sprintf("rejected the batch (HTTP %d)", resp.StatusCode))
+	}
+	var result struct {
+		Errors []json.RawMessage `json:"insertErrors"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&result); err != nil {
+		return err
+	}
+	if len(result.Errors) > 0 {
+		return dbsink.Rejection("rejected one or more rows in the batch")
+	}
+	return nil
 }

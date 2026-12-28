@@ -13,11 +13,6 @@ import (
 )
 
 func Marshal(value any) ([]byte, error) {
-	data, err := json.Marshal(value)
-	invalid, ok := err.(*json.UnsupportedValueError)
-	if !ok || (invalid.Value.Kind() != reflect.Float32 && invalid.Value.Kind() != reflect.Float64) {
-		return data, err
-	}
 	return jsonv2.Marshal(value, jsonv1.DefaultOptionsV1(), finiteNumbers)
 }
 

@@ -127,3 +127,26 @@ func TestJSONSinkIsolatesFailures(t *testing.T) {
 		t.Fatal("failed writes stopped delivery")
 	}
 }
+
+type countedField struct{ calls int }
+
+func (f *countedField) MarshalJSON() ([]byte, error) {
+	f.calls++
+	return []byte(`"ready"`), nil
+}
+
+func TestJSONSinkConvertsEachFieldOnce(t *testing.T) {
+	for _, key := range []string{"a", "z"} {
+		var output bytes.Buffer
+		field := new(countedField)
+		app := mtel.New(nil, &mtel.JSONSink{Writer: &output})
+		app.Event(t.Context(), "measurement", mtel.Fields{key: field, "score": math.NaN()})
+		var record mtel.Record
+		if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+			t.Fatal(err)
+		}
+		if field.calls != 1 || !reflect.DeepEqual(record.Body, mtel.Fields{key: "ready", "score": nil}) {
+			t.Fatal(field.calls, record.Body)
+		}
+	}
+}

@@ -116,3 +116,35 @@ func TestEmulator(t *testing.T) {
 		t.Fatalf("unexpected round trip: %+v", result)
 	}
 }
+
+func TestBigQuerySkipsOversizedRows(t *testing.T) {
+	var names []string
+	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var payload struct {
+			Rows []struct{ JSON struct{ Name string } }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			return nil, err
+		}
+		if len(payload.Rows) == 0 {
+			t.Error("empty request")
+		}
+		for _, row := range payload.Rows {
+			names = append(names, row.JSON.Name)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})}
+	sink, err := bigquery.New(client, "demo-project.app.events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := mtel.New(nil, sink)
+	app.Event(t.Context(), "before", nil)
+	app.Event(t.Context(), "oversized", mtel.Fields{"payload": strings.Repeat(`"`, 2_500_000)})
+	app.Event(t.Context(), "after", nil)
+	app.Shutdown(t.Context())
+	if strings.Join(names, ",") != "before,after" {
+		t.Fatal(names)
+	}
+}
