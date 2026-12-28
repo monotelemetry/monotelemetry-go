@@ -3,6 +3,7 @@ package mtel_test
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,31 @@ func TestDefaultOnce(t *testing.T) {
 	mtel.Event(t.Context(), "c", nil)
 	if !slices.Equal(events, []string{"local", "default", "default"}) {
 		t.Fatal(events)
+	}
+}
+
+func TestContextIgnoresEmptyKeysAndKeepsEmptyValues(t *testing.T) {
+	ctx := mtel.With(mtel.With(t.Context(), "region", ""), "", "ignored")
+	if _, ok := mtel.Get(ctx, ""); ok {
+		t.Fatal("empty key was bound")
+	}
+	if region, ok := mtel.Get(ctx, "region"); !ok || region != "" {
+		t.Fatal("empty value was lost")
+	}
+	record := mtel.Record{Name: "file.uploaded"}
+	record.AddContext("", "ignored")
+	record.AddContext("project_id", "")
+	if !maps.Equal(record.Context, map[string]string{"project_id": ""}) {
+		t.Fatal(record.Context)
+	}
+	record.Context[""] = "original"
+	var got map[string]string
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		got = maps.Clone(r.Context)
+	}))
+	app.Capture(ctx, record)
+	if !maps.Equal(got, map[string]string{"project_id": "", "region": ""}) || record.Context[""] != "original" {
+		t.Fatal(got, record.Context)
 	}
 }
 
@@ -129,6 +155,25 @@ func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 	app := mtel.New(source, mtel.MultiSink(change, check))
 	app.Event(t.Context(), "order.created", body)
 	check.Emit(t.Context(), mtel.Record{Source: source, Body: body})
+}
+
+func TestMultiSinkSeparatesBodyAndSourceWithSharedInput(t *testing.T) {
+	labels := map[string]string{"role": "uploader"}
+	var seen [][2]string
+	output := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		body := r.Body["labels"].(map[string]string)
+		source := r.Source["labels"].(map[string]string)
+		seen = append(seen, [2]string{body["role"], source["role"]})
+	})
+	redact := mtel.MapSink(output, func(_ context.Context, r mtel.Record) mtel.Record {
+		delete(r.Body["labels"].(map[string]string), "role")
+		return r
+	})
+	app := mtel.New(mtel.Fields{"labels": labels}, mtel.MultiSink(redact, output))
+	app.Event(t.Context(), "file.uploaded", mtel.Fields{"labels": labels})
+	if !slices.Equal(seen, [][2]string{{"", "uploader"}, {"uploader", "uploader"}}) || labels["role"] != "uploader" {
+		t.Fatal(seen, labels)
+	}
 }
 
 func TestTerminalKeepsBodyAndContextDistinct(t *testing.T) {
