@@ -1,10 +1,12 @@
 # MonoTelemetry for Go
 
-Record domain events in the [MonoTelemetry](https://monotelemetry.io) format. Attach IDs to a Go context once so you can follow related events across goroutines and services.
+MonoTelemetry is an open event format. The Go SDK records what happens in your application and carries shared IDs through related work. You can follow one file across services or compare uploads across projects using the same events.
 
-## Record your first event
+[**Go guide**](https://monotelemetry.io/docs/sdk/go) · [**API reference**](https://pkg.go.dev/go.monotelemetry.io/mtel) · [**Event specification**](https://monotelemetry.io/docs/specification)
 
-Use Go 1.26 or later. In an empty directory, create a module and install the SDK.
+## Record related events
+
+Use Go 1.26 or later. In an empty directory, create a Go module and add the SDK.
 
 ```sh
 go mod init example.com/uploads
@@ -24,6 +26,45 @@ import (
 )
 
 func main() {
+	if err := mtel.Init("uploads", mtel.TerminalSink{ShowSource: true}); err != nil {
+		log.Fatal(err)
+	}
+
+	ctx := mtel.With(context.Background(), "project_id", "P7")
+	ctx = mtel.With(ctx, "file_id", "F42")
+	mtel.Event(ctx, "file.uploaded", mtel.Fields{"size_bytes": 4096})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+}
+```
+
+Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `service="uploads"`, `project_id="P7"` and `file_id="F42"`.
+
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
+- **Source** describes where the event came from. The emitter supplies `service`.
+- **Context** carries the IDs shared by both events. Each call to `mtel.With` returns a new context. Pass it to the code that records related events.
+
+## Carry IDs into a goroutine
+
+A new goroutine needs the same `context.Context`. Pass it explicitly and wait for the goroutine to finish before exiting.
+
+Replace `main.go` with this example.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"sync"
+
+	"go.monotelemetry.io/mtel"
+)
+
+func index(ctx context.Context) {
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+}
+
+func main() {
 	if err := mtel.Init("uploads", mtel.TerminalSink{}); err != nil {
 		log.Fatal(err)
 	}
@@ -31,9 +72,36 @@ func main() {
 	ctx := mtel.With(context.Background(), "project_id", "P7")
 	ctx = mtel.With(ctx, "file_id", "F42")
 	mtel.Event(ctx, "file.uploaded", mtel.Fields{"size_bytes": 4096})
+
+	var tasks sync.WaitGroup
+	tasks.Go(func() { index(ctx) })
+	tasks.Wait()
 }
 ```
 
-Run `go run .`. Look for `EVENT file.uploaded` and `size_bytes=4096` in your terminal. Every event recorded with `ctx` carries `project_id` and `file_id`.
+Run `go run .` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
 
-The [Go SDK guide](https://monotelemetry.io/docs/sdk/go) shows how to carry context across services and send events to a database or OpenTelemetry.
+## Choose a destination
+
+Pass a sink to `mtel.Init` once at startup. `mtel.TerminalSink` writes to standard error. To store events, [create the table and choose a database sink](https://monotelemetry.io/docs/sdk/go#database-sinks).
+
+For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Delivery failures go to standard error.
+
+Use `mtel.New` for an independent emitter. `mtel.WithEmitter(ctx, app)` selects it for downstream calls and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/go#local-emitter) for filtering and sending events to multiple destinations.
+
+## Integrations
+
+Enable propagation only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
+
+- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/go#context-propagation) — net/http and gRPC.
+- [Database sinks](https://monotelemetry.io/docs/sdk/go#database-sinks) — BigQuery, ClickHouse, DuckDB, PostgreSQL, ScopeDB and Snowflake.
+- [Log and span capture](https://monotelemetry.io/docs/sdk/go#capture) — slog, zap and OpenTelemetry spans.
+- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/go#export-events) — use an existing logger provider or configure an OTLP exporter.
+
+## Look up an API
+
+Use `go doc go.monotelemetry.io/mtel.With` to look up a function locally. Use `go doc go.monotelemetry.io/mtel.Emitter` to list the methods on an independent emitter.
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE).

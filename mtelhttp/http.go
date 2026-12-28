@@ -1,3 +1,4 @@
+// Package mtelhttp propagates context on trusted HTTP routes and clients.
 package mtelhttp
 
 import (
@@ -30,6 +31,7 @@ func canonicalRequest(r *http.Request) *http.Request {
 	return r
 }
 
+// Handler extracts Baggage and Trace Context before calling next with the derived request context.
 func Handler(next http.Handler) http.Handler {
 	p := propagation.Propagator{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +46,7 @@ type transport struct {
 	base http.RoundTripper
 }
 
+// Transport injects request context into outgoing headers. A nil base uses http.DefaultTransport. Cross-origin redirects strip propagation headers.
 func Transport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport

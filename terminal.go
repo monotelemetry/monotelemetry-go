@@ -15,11 +15,15 @@ import (
 	"golang.org/x/term"
 )
 
+// TerminalSink prints one line per event on standard error. The zero value includes caller location and detects terminal color support.
 type TerminalSink struct {
+	// ShowSource includes all source fields in addition to the caller location.
 	ShowSource bool
-	Color      *bool
+	// Color overrides terminal and NO_COLOR detection when non-nil.
+	Color *bool
 }
 
+// Emit formats a record and writes it to standard error.
 func (s TerminalSink) Emit(ctx context.Context, r Record) {
 	color := false
 	if s.Color != nil {

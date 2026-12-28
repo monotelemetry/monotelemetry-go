@@ -1,3 +1,4 @@
+// Package opentelemetry exports events as OpenTelemetry logs and captures spans as events.
 package opentelemetry
 
 import (
@@ -61,10 +62,12 @@ type stream struct {
 	provider  log.LoggerProvider
 }
 
+// NewSink sends events through a caller-owned log provider. Flush and shut down the provider separately.
 func NewSink(provider log.LoggerProvider) mtel.Sink {
 	return &stream{provider: provider}
 }
 
+// NewSinkFromProcessor uses source fields to build log resources for the supplied processor. The caller owns its shutdown.
 func NewSinkFromProcessor(processor sdklog.Processor) mtel.Sink {
 	return &stream{processor: processor}
 }

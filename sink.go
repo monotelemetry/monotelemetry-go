@@ -10,20 +10,26 @@ import (
 	"go.monotelemetry.io/mtel/propagation"
 )
 
+// Sink receives records from an emitter. Implementations may also provide Flush and Shutdown methods taking a context.Context.
 type Sink interface {
+	// Emit delivers one record. Treat the fields as read-only and copy any data retained after the call.
 	Emit(context.Context, Record)
 }
 
+// SinkFunc adapts a function to the Sink interface.
 type SinkFunc func(context.Context, Record)
 
+// Enabled reports whether the function is non-nil for any event name.
 func (s SinkFunc) Enabled(string) bool { return s != nil }
 
+// Emit calls the underlying function with ctx and r.
 func (s SinkFunc) Emit(ctx context.Context, r Record) {
 	s(ctx, r)
 }
 
 type multiSink []Sink
 
+// MultiSink sends a separate copy of each record to each selected destination in order.
 func MultiSink(sinks ...Sink) Sink {
 	return multiSink(slices.Clone(sinks))
 }
@@ -147,6 +153,7 @@ func cloneValue(v reflect.Value, copies map[containerID]reflect.Value) reflect.V
 	}
 }
 
+// TraceIDSink adds the forwarded W3C trace ID to records missing context.trace_id. It leaves ctx unchanged.
 func TraceIDSink(next Sink) Sink {
 	return MapSink(next, func(ctx context.Context, r Record) Record {
 		if id := propagation.TraceID(ctx); id != "" {
@@ -161,6 +168,7 @@ type mapSink struct {
 	transform func(context.Context, Record) Record
 }
 
+// MapSink transforms each record before the next sink filters or delivers it.
 func MapSink(next Sink, transform func(context.Context, Record) Record) Sink {
 	return mapSink{next, transform}
 }
@@ -177,6 +185,7 @@ type nameFilter struct {
 	accepts func(string) bool
 }
 
+// FilterByName filters on the event name before the emitter constructs a record.
 func FilterByName(next Sink, accepts func(string) bool) Sink {
 	return nameFilter{next, accepts}
 }
@@ -193,6 +202,7 @@ type eventFilter struct {
 	accepts func(Record) bool
 }
 
+// FilterByEvent tests the complete record before forwarding it to next.
 func FilterByEvent(next Sink, accepts func(Record) bool) Sink {
 	return eventFilter{next, accepts}
 }
@@ -204,10 +214,12 @@ func (s eventFilter) Emit(ctx context.Context, r Record) {
 	s.Sink.Emit(ctx, r)
 }
 
+// Flush asks sinks to finish pending deliveries while keeping them available for new events.
 func (e *Emitter) Flush(ctx context.Context) {
 	e.finish(ctx, false)
 }
 
+// Shutdown asks sinks to drain and stop, falling back to Flush for sinks without Shutdown. Call it before closing downstream clients.
 func (e *Emitter) Shutdown(ctx context.Context) {
 	e.finish(ctx, true)
 }

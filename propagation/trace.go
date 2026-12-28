@@ -57,6 +57,7 @@ func parseTrace(parents, states []string) remoteTrace {
 	return incoming
 }
 
+// ExtractTrace reads traceparent and tracestate into ctx for forwarding, separate from event fields.
 func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) context.Context {
 	incoming := parseTrace(parents, states)
 	if incoming.parent == "" && ctx.Value(remoteTraceKey{}) == nil {
@@ -65,11 +66,13 @@ func (p Propagator) ExtractTrace(ctx context.Context, parents, states []string) 
 	return context.WithValue(ctx, remoteTraceKey{}, incoming)
 }
 
+// InjectTrace returns the stored traceparent and tracestate for forwarding. Use them only when neither outgoing header is set.
 func (p Propagator) InjectTrace(ctx context.Context) (parent, state string) {
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
 	return remote.parent, remote.state
 }
 
+// TraceID returns the forwarded trace ID or an empty string if no valid traceparent was received.
 func TraceID(ctx context.Context) string {
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
 	if remote.parent == "" {
