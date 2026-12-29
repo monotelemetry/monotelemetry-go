@@ -46,7 +46,7 @@ func TestCapturedSpansAndLogsKeepConflictingIDs(t *testing.T) {
 		logger.InfoContext(ctx, "working")
 		span.AddEvent("step")
 		span.End()
-		if len(events) != 4 {
+		if len(events) != 3 {
 			t.Fatalf("got %d events", len(events))
 		}
 		for _, event := range events {

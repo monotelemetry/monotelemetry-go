@@ -69,7 +69,7 @@ func TestScopedAdapterEmitters(t *testing.T) {
 		t.Fatalf("open span leaked events: %v, %v", got, err)
 	}
 	span.End()
-	want := []string{"worker.log", "app.log", "worker.log", "worker.span.started", "worker.indexed", "worker.span.ended"}
+	want := []string{"worker.log", "app.log", "worker.log", "worker.span", "worker.indexed"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
