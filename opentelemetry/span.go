@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/bridge"
@@ -22,13 +23,17 @@ type spanKey struct {
 type processor struct {
 	emitter *mtel.Emitter
 	active  sync.Map
+	closed  atomic.Bool
 }
 
 // NewSpanProcessor records each completed span at its start time and its events at their own times.
-func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor { return &processor{emitter: e} }
+func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor {
+	trackProcessor(e, 1)
+	return &processor{emitter: e}
+}
 
 func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
-	if parent.Value(bridge.Suppress{}) != nil {
+	if p.closed.Load() || parent.Value(bridge.Suppress{}) != nil {
 		return
 	}
 	emitter := p.emitter
@@ -42,7 +47,6 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	ctx := trace.ContextWithSpanContext(context.Background(), sc)
 	ctx = mtel.WithEmitter(ctx, emitter)
 	ctx = context.WithValue(ctx, bridge.FieldsKey{}, parent.Value(bridge.FieldsKey{}))
-	ctx = otelcontext.Bind(ctx, sc)
 	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, ctx)
 }
 
@@ -54,6 +58,7 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 	ctx := stored.(context.Context)
 	emitter := mtel.EmitterFromContext(ctx)
+	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, sc)
 	scope := s.InstrumentationScope()
 	resource := s.Resource()
 	native := bridge.Span{
@@ -96,13 +101,13 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		body["links"] = links
 	}
 	emitter.Capture(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{
-		Time: s.StartTime(), Name: "span", Body: body, Source: source(s, attrs),
+		Time: s.StartTime(), Name: "span", Body: body, Source: source(s, attrs), Context: fields,
 	})
 	native.Event = true
 	for _, event := range s.Events() {
 		native.DroppedAttributes = event.DroppedAttributeCount
 		emitter.Capture(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{
-			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes),
+			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes), Context: fields,
 		})
 	}
 }
@@ -176,6 +181,9 @@ func (p *processor) ForceFlush(context.Context) error {
 }
 
 func (p *processor) Shutdown(context.Context) error {
-	p.active.Clear()
+	if !p.closed.Swap(true) {
+		trackProcessor(p.emitter, -1)
+		p.active.Clear()
+	}
 	return nil
 }

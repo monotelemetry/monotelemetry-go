@@ -195,6 +195,9 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 		}
 	}
 	r.Context = inherited
+	if correlate := bridge.Correlate.Load(); correlate != nil && ctx.Value(bridge.SpanKey{}) == nil && ctx.Value(bridge.LogKey{}) == nil {
+		r.Context = (*correlate)(ctx, e, inherited)
+	}
 	if r.Body == nil {
 		r.Body = Fields{}
 	}

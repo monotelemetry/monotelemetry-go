@@ -109,7 +109,7 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 		Stack:     f.Stacktrace != "",
 		ErrorPath: f.errorPath,
 	})
-	ctx = otelcontext.Bind(ctx, trace.SpanContextFromContext(ctx))
+	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, trace.SpanContextFromContext(ctx))
 	ctx, source := bridge.Caller(ctx, pc)
-	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
+	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source, Context: fields})
 }

@@ -1,10 +1,8 @@
 package otelcontext
 
 import (
-	"context"
 	"maps"
 
-	"go.monotelemetry.io/mtel/internal/bridge"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -26,13 +24,4 @@ func WithIDs(fields map[string]string, span trace.SpanContext) map[string]string
 	result["trace_id"] = traceValue
 	result["span_id"] = spanValue
 	return result
-}
-
-func Bind(ctx context.Context, span trace.SpanContext) context.Context {
-	if !span.IsValid() {
-		return ctx
-	}
-	fields := bridge.Fields(ctx)
-	fields.Values = WithIDs(fields.Values, span)
-	return context.WithValue(ctx, bridge.FieldsKey{}, fields)
 }

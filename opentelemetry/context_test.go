@@ -9,6 +9,7 @@ import (
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/mtelslog"
 	"go.monotelemetry.io/mtel/opentelemetry"
+	"go.monotelemetry.io/mtel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -43,16 +44,74 @@ func TestCapturedSpansAndLogsKeepConflictingIDs(t *testing.T) {
 	for _, key := range []string{"trace_id", "span_id"} {
 		events = nil
 		ctx, span := provider.Tracer("jobs").Start(mtel.With(t.Context(), key, "local"), "job")
+		app.Event(ctx, "job.started", nil)
 		logger.InfoContext(ctx, "working")
 		span.AddEvent("step")
 		span.End()
-		if len(events) != 3 {
+		if len(events) != 4 {
 			t.Fatalf("got %d events", len(events))
 		}
 		for _, event := range events {
 			if !maps.Equal(event.Context, map[string]string{key: "local"}) {
 				t.Fatalf("%s: %v", event.Name, event.Context)
 			}
+		}
+	}
+}
+
+func TestNativeEventsFollowUnsampledSpansWithoutChangingBaggage(t *testing.T) {
+	var events []mtel.Record
+	wire := propagation.Propagator{}
+	sink := mtel.SinkFunc(func(ctx context.Context, event mtel.Record) {
+		if got := wire.Inject(ctx, nil); got != "file_id=F42" {
+			t.Fatalf("%s: baggage %q", event.Name, got)
+		}
+		events = append(events, event)
+	})
+	app, other := mtel.New(nil, sink), mtel.New(nil, sink)
+	processor := opentelemetry.NewSpanProcessor(app)
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()), sdktrace.WithSpanProcessor(processor))
+	defer provider.Shutdown(t.Context())
+	tracer := provider.Tracer("storage")
+	ctx := mtel.WithEmitter(mtel.With(t.Context(), "file_id", "F42"), app)
+	ctx, parent := tracer.Start(ctx, "read")
+	defer parent.End()
+	mtel.Event(ctx, "file.opened", nil)
+	other.Event(ctx, "independent", nil)
+	sub, child := tracer.Start(ctx, "lookup")
+	app.Event(sub, "cache.miss", nil)
+	slog.New(mtelslog.New(app)).InfoContext(sub, "miss")
+	child.End()
+
+	shared := opentelemetry.NewSpanProcessor(nil)
+	defer shared.Shutdown(t.Context())
+	for range 2 {
+		if err := processor.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other.Event(ctx, "shared", nil)
+	if err := shared.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app.Event(ctx, "detached", nil)
+	outer, inner := parent.SpanContext(), child.SpanContext()
+	if !outer.IsValid() || !inner.IsValid() || outer.SpanID() == inner.SpanID() {
+		t.Fatal("expected distinct span IDs")
+	}
+	fields := map[string]string{"file_id": "F42"}
+	ids := maps.Clone(fields)
+	ids["trace_id"] = outer.TraceID().String()
+	ids["span_id"] = outer.SpanID().String()
+	nested := maps.Clone(ids)
+	nested["span_id"] = inner.SpanID().String()
+	want := []map[string]string{ids, fields, nested, nested, ids, fields}
+	if len(events) != len(want) {
+		t.Fatalf("events: %v", events)
+	}
+	for i, e := range events {
+		if !maps.Equal(e.Context, want[i]) {
+			t.Errorf("%s: got %v, want %v", e.Name, e.Context, want[i])
 		}
 	}
 }
