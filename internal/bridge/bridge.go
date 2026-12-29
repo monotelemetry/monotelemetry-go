@@ -6,7 +6,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
+
+type SpanFields func(context.Context, any, map[string]string) map[string]string
+
+var Correlate atomic.Pointer[SpanFields]
 
 type Suppress struct{}
 type FieldsKey struct{}

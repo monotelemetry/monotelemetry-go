@@ -147,7 +147,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(emitter)))
 	transport = provider.Tracer("transport")
 	local := mtel.With(mtel.With(ctx, "trace_id", "local-trace"), "span_id", "local-span")
-	child, span := provider.Tracer("catalog").Start(local, "reserve",
+	child, span := provider.Tracer("catalog").Start(local, "initial",
 		trace.WithTimestamp(at),
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("code.file.path", "warehouse.go"), attribute.Int("code.line.number", 42)),
@@ -156,7 +156,8 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	sc := span.SpanContext()
 	trace.SpanFromContext(child).AddEvent("log", trace.WithTimestamp(at.Add(time.Second)),
 		trace.WithAttributes(attribute.Int("quantity", 4), attribute.String("level", "info"), attribute.String("msg", "reserved"), attribute.String("message", "item")))
-	span.SetAttributes(attribute.Int("count", 4))
+	span.SetName("reserve")
+	span.SetAttributes(attribute.Int("count", 4), attribute.Int("body.duration_s", 42))
 	span.SetStatus(codes.Error, "shortage")
 	span.End(trace.WithTimestamp(at.Add(2 * time.Second)))
 	span.AddEvent("ignored")
@@ -168,17 +169,17 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	if err := processor.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 9 {
+	if len(records) != 7 {
 		t.Fatalf("got %d records", len(records))
 	}
 	byScope := make(map[string][]*logs.LogRecord)
-	for range 9 {
+	for range 7 {
 		scope := (<-records).ScopeLogs[0]
 		byScope[scope.Scope.Name] = append(byScope[scope.Scope.Name], scope.LogRecords...)
 	}
 	plain := append(byScope["monotelemetry"], byScope["store"]...)
 	spans := append(byScope["catalog"], byScope["library"]...)
-	if len(plain) != 4 || len(spans) != 5 {
+	if len(plain) != 4 || len(spans) != 3 {
 		t.Fatal(byScope)
 	}
 	for i, name := range []string{"item.created", "log", "log", "stock.adjusted"} {
@@ -218,18 +219,18 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 			}
 		}
 	}
-	for i, name := range []string{"span.started", "log", "span.ended", "span.started", "span.ended"} {
+	for i, name := range []string{"span", "log", "span"} {
 		entry := spans[i]
 		attrs := values(entry.Attributes)
 		body := groupFields(attrs, "body")
 		inherited := groupFields(attrs, "context")
 		id := sc
-		if i >= 3 {
+		if i >= 2 {
 			id = other.SpanContext()
 		}
 		nativeTrace, nativeSpan := id.TraceID(), id.SpanID()
 		contextTrace, contextSpan := "", ""
-		if i < 3 {
+		if i < 2 {
 			contextTrace, contextSpan = "local-trace", "local-span"
 		}
 		if inherited["trace_id"].GetStringValue() != contextTrace || inherited["span_id"].GetStringValue() != contextSpan {
@@ -238,39 +239,44 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetStringValue() != name {
 			t.Fatal(i, entry)
 		}
-		if entry.EventName != name || body["duration_ms"] != nil || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
+		if entry.EventName != name || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
 			t.Fatal(i, entry)
 		}
-		if i < 3 && (entry.TimeUnixNano != uint64(at.Add(time.Duration(i)*time.Second).UnixNano()) || inherited["product_id"].GetStringValue() != "P42") {
+		if _, timed := body["duration_s"]; timed != (name == "span") {
+			t.Fatal(i, entry)
+		}
+		if i < 2 && (entry.TimeUnixNano != uint64(at.Add(time.Duration(i)*time.Second).UnixNano()) || inherited["product_id"].GetStringValue() != "P42") {
 			t.Fatal(i, entry)
 		}
 		switch i {
-		case 0, 2:
+		case 0:
 			if attrs["code.file.path"].GetStringValue() != "warehouse.go" || attrs["code.line.number"].GetIntValue() != 42 {
 				t.Fatal(entry)
 			}
 			if body["span_name"].GetStringValue() != "reserve" || body["kind"].GetStringValue() != "client" || body["parent_span_id"].GetStringValue() != spanID.String() {
 				t.Fatal(entry)
 			}
-			if i == 2 {
-				if body["attributes"] != nil || body["trace_flags"] != nil || body["status"].GetStringValue() != "error" || body["status_message"].GetStringValue() != "shortage" || attrs["count"].GetIntValue() != 4 {
-					t.Fatal(entry)
-				}
-				links := body["links"].GetArrayValue().GetValues()
-				if len(links) != 1 {
-					t.Fatal(entry)
-				}
-				link := values(links[0].GetKvlistValue().GetValues())
-				linkAttrs := values(link["attributes"].GetKvlistValue().GetValues())
-				if link["trace_id"].GetStringValue() != traceID.String() || link["span_id"].GetStringValue() != spanID.String() || linkAttrs["role"].GetStringValue() != "origin" {
-					t.Fatal(entry)
-				}
+			original := values(body["attributes"].GetKvlistValue().GetValues())
+			if body["duration_s"].GetDoubleValue() != 2 || original["body.duration_s"].GetIntValue() != 42 {
+				t.Fatal(entry)
+			}
+			if body["trace_flags"] != nil || body["status"].GetStringValue() != "error" || body["status_message"].GetStringValue() != "shortage" || attrs["count"].GetIntValue() != 4 {
+				t.Fatal(entry)
+			}
+			links := body["links"].GetArrayValue().GetValues()
+			if len(links) != 1 {
+				t.Fatal(entry)
+			}
+			link := values(links[0].GetKvlistValue().GetValues())
+			linkAttrs := values(link["attributes"].GetKvlistValue().GetValues())
+			if link["trace_id"].GetStringValue() != traceID.String() || link["span_id"].GetStringValue() != spanID.String() || linkAttrs["role"].GetStringValue() != "origin" {
+				t.Fatal(entry)
 			}
 		case 1:
 			if attrs["level"].GetStringValue() != "info" || attrs["msg"].GetStringValue() != "reserved" || attrs["quantity"].GetIntValue() != 4 || attrs["message"].GetStringValue() != "item" || len(body) != 0 {
 				t.Fatal(entry)
 			}
-		case 4:
+		case 2:
 			if body["status"].GetStringValue() != "unset" || body["parent_span_id"] != nil {
 				t.Fatal(entry)
 			}
@@ -461,10 +467,10 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	if err := provider.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 4 {
+	if len(records) != 3 {
 		t.Fatal(len(records))
 	}
-	for _, name := range []string{"span.started", "exception", "query.result", "span.ended"} {
+	for _, name := range []string{"span", "exception", "query.result"} {
 		res := <-records
 		origin := values(res.Resource.Attributes)
 		if res.SchemaUrl != "https://example.org/resource" || origin["service.name"].GetStringValue() != "native" || origin["process.pid"].GetIntValue() != 7 || origin["cloud.region"].GetStringValue() != "east" {
@@ -495,13 +501,10 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 			if attrs["dropped_attributes_count"].GetIntValue() != 1 || body["dropped_attributes_count"].GetIntValue() != 7 || entry.DroppedAttributesCount != 0 {
 				t.Fatal(entry)
 			}
-		case "span.started", "span.ended":
+		case "span":
 			original := values(body["attributes"].GetKvlistValue().GetValues())
 			if len(original) != 2 || original["source.service"].GetStringValue() != "other" || body["dropped_attributes_count"] != nil || original["body"].GetStringValue() != "shadow" || attrs["code.function.name"].GetStringValue() != "driver.Query" || body["trace_state"].GetStringValue() != "db=read" {
 				t.Fatal(entry)
-			}
-			if name == "span.started" {
-				continue
 			}
 			if body["status"].GetStringValue() != "unset" || attrs["error.type"].GetStringValue() != "PlanError" || attrs["db.cost"].GetDoubleValue() != 2 || attrs["dropped_attributes_count"].GetIntValue() != 1 || entry.DroppedAttributesCount != 0 || body["dropped_links_count"].GetIntValue() != 1 || body["dropped_events_count"].GetIntValue() != 1 {
 				t.Fatal(entry)

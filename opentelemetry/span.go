@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/otelcontext"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -18,21 +20,20 @@ type spanKey struct {
 	spanID  trace.SpanID
 }
 
-type started struct {
-	ctx    context.Context
-	record mtel.Record
-}
-
 type processor struct {
 	emitter *mtel.Emitter
 	active  sync.Map
+	closed  atomic.Bool
 }
 
-// NewSpanProcessor records span starts, span events and span ends with e.
-func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor { return &processor{emitter: e} }
+// NewSpanProcessor records each completed span at its start time and its events at their own times.
+func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor {
+	trackProcessor(e, 1)
+	return &processor{emitter: e}
+}
 
 func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
-	if parent.Value(bridge.Suppress{}) != nil {
+	if p.closed.Load() || parent.Value(bridge.Suppress{}) != nil {
 		return
 	}
 	emitter := p.emitter
@@ -46,26 +47,7 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	ctx := trace.ContextWithSpanContext(context.Background(), sc)
 	ctx = mtel.WithEmitter(ctx, emitter)
 	ctx = context.WithValue(ctx, bridge.FieldsKey{}, parent.Value(bridge.FieldsKey{}))
-	if _, ok := mtel.Get(ctx, "trace_id"); !ok {
-		ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
-	}
-	if _, ok := mtel.Get(ctx, "span_id"); !ok {
-		ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
-	}
-	scope := s.InstrumentationScope()
-	resource := s.Resource()
-	ctx = context.WithValue(ctx, bridge.SpanKey{}, bridge.Span{
-		Scope: scope.Name, Version: scope.Version, ScopeSchema: scope.SchemaURL,
-		ScopeAttributes: fromAttributes(scope.Attributes.ToSlice()),
-		Resource:        fromAttributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
-	})
-	attrs := s.Attributes()
-	body := spanFields(s)
-	if len(attrs) > 0 {
-		body["attributes"] = fromAttributes(attrs)
-	}
-	record := mtel.Record{Time: s.StartTime(), Name: "span.started", Body: body, Source: source(s, attrs)}
-	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, started{ctx, record})
+	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, ctx)
 }
 
 func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
@@ -74,16 +56,21 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	if !ok {
 		return
 	}
-	start := stored.(started)
-	ctx := start.ctx
-	p.emit(ctx, start.record)
-	native := ctx.Value(bridge.SpanKey{}).(bridge.Span)
-	native.Event = true
-	for _, event := range s.Events() {
-		native.DroppedAttributes = event.DroppedAttributeCount
-		p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes)})
+	ctx := stored.(context.Context)
+	emitter := mtel.EmitterFromContext(ctx)
+	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, sc)
+	scope := s.InstrumentationScope()
+	resource := s.Resource()
+	native := bridge.Span{
+		Scope: scope.Name, Version: scope.Version, ScopeSchema: scope.SchemaURL,
+		ScopeAttributes: fromAttributes(scope.Attributes.ToSlice()),
+		Resource:        fromAttributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
+		DroppedAttributes: s.DroppedAttributes(),
 	}
 	body := spanFields(s)
+	if d := s.EndTime().Sub(s.StartTime()); d >= 0 {
+		body["duration_s"] = d.Seconds()
+	}
 	status := s.Status()
 	body["status"] = strings.ToLower(status.Code.String())
 	if status.Description != "" {
@@ -113,9 +100,16 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	if len(links) > 0 {
 		body["links"] = links
 	}
-	native.Event = false
-	native.DroppedAttributes = s.DroppedAttributes()
-	p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: s.EndTime(), Name: "span.ended", Body: body, Source: source(s, attrs)})
+	emitter.Capture(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{
+		Time: s.StartTime(), Name: "span", Body: body, Source: source(s, attrs), Context: fields,
+	})
+	native.Event = true
+	for _, event := range s.Events() {
+		native.DroppedAttributes = event.DroppedAttributeCount
+		emitter.Capture(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{
+			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes), Context: fields,
+		})
+	}
 }
 
 func spanFields(s sdktrace.ReadOnlySpan) mtel.Fields {
@@ -182,15 +176,14 @@ func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) mtel.Fields {
 	return source
 }
 
-func (p *processor) emit(ctx context.Context, r mtel.Record) {
-	mtel.EmitterFromContext(ctx).Capture(ctx, r)
-}
-
 func (p *processor) ForceFlush(context.Context) error {
 	return nil
 }
 
 func (p *processor) Shutdown(context.Context) error {
-	p.active.Clear()
+	if !p.closed.Swap(true) {
+		trackProcessor(p.emitter, -1)
+		p.active.Clear()
+	}
 	return nil
 }

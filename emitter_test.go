@@ -69,7 +69,7 @@ func TestScopedAdapterEmitters(t *testing.T) {
 		t.Fatalf("open span leaked events: %v, %v", got, err)
 	}
 	span.End()
-	want := []string{"worker.log", "app.log", "worker.log", "worker.span.started", "worker.indexed", "worker.span.ended"}
+	want := []string{"worker.log", "app.log", "worker.log", "worker.span", "worker.indexed"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -123,7 +123,7 @@ func TestFilteredDestinations(t *testing.T) {
 	dst := &destination{SinkFunc: func(context.Context, mtel.Record) { writes++ }}
 	failed := &destination{SinkFunc: func(context.Context, mtel.Record) {}, err: io.ErrClosedPipe}
 	selected := mtel.FilterByName(dst, func(string) bool { calls++; return calls%2 == 1 })
-	app := mtel.New(nil, opentelemetry.TraceIDSink(mtel.MultiSink(
+	app := mtel.New(nil, opentelemetry.SpanContextSink(mtel.MultiSink(
 		failed,
 		mtel.FilterByEvent(mtel.MultiSink(selected), func(mtel.Record) bool { return true }),
 		mtel.FilterByName(dst, func(string) bool { return false }),

@@ -141,9 +141,12 @@ func cloneValue(v reflect.Value, copies map[containerID]reflect.Value) reflect.V
 	}
 }
 
-// TraceIDSink adds the forwarded W3C trace ID to records missing context.trace_id. It leaves ctx unchanged.
+// TraceIDSink adds the forwarded W3C trace ID when both trace_id and span_id are absent from the record context.
 func TraceIDSink(next Sink) Sink {
 	return MapSink(next, func(ctx context.Context, r Record) Record {
+		if _, ok := r.Context["span_id"]; ok {
+			return r
+		}
 		if id := propagation.TraceID(ctx); id != "" {
 			r.AddContext("trace_id", id)
 		}
