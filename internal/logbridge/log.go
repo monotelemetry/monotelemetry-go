@@ -11,6 +11,7 @@ import (
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/otelcontext"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -108,14 +109,7 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 		Stack:     f.Stacktrace != "",
 		ErrorPath: f.errorPath,
 	})
-	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-		if _, ok := mtel.Get(ctx, "trace_id"); !ok {
-			ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
-		}
-		if _, ok := mtel.Get(ctx, "span_id"); !ok {
-			ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
-		}
-	}
+	ctx = otelcontext.Bind(ctx, trace.SpanContextFromContext(ctx))
 	ctx, source := bridge.Caller(ctx, pc)
 	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
 }

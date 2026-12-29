@@ -8,6 +8,7 @@ import (
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/otelcontext"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -46,12 +47,7 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	ctx := trace.ContextWithSpanContext(context.Background(), sc)
 	ctx = mtel.WithEmitter(ctx, emitter)
 	ctx = context.WithValue(ctx, bridge.FieldsKey{}, parent.Value(bridge.FieldsKey{}))
-	if _, ok := mtel.Get(ctx, "trace_id"); !ok {
-		ctx = mtel.With(ctx, "trace_id", sc.TraceID().String())
-	}
-	if _, ok := mtel.Get(ctx, "span_id"); !ok {
-		ctx = mtel.With(ctx, "span_id", sc.SpanID().String())
-	}
+	ctx = otelcontext.Bind(ctx, sc)
 	scope := s.InstrumentationScope()
 	resource := s.Resource()
 	ctx = context.WithValue(ctx, bridge.SpanKey{}, bridge.Span{
@@ -84,6 +80,9 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 		p.emit(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes)})
 	}
 	body := spanFields(s)
+	if d := s.EndTime().Sub(s.StartTime()); d >= 0 {
+		body["duration_s"] = d.Seconds()
+	}
 	status := s.Status()
 	body["status"] = strings.ToLower(status.Code.String())
 	if status.Description != "" {

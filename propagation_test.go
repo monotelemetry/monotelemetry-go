@@ -181,17 +181,31 @@ func TestTraceIDSinkOrder(t *testing.T) {
 	both := trace.ContextWithSpanContext(ctx, span)
 	var a, b, plain mtel.Record
 	app := mtel.New(nil, mtel.MultiSink(
-		mtel.TraceIDSink(opentelemetry.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { a = r }))),
-		opentelemetry.TraceIDSink(mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { b = r }))),
+		mtel.TraceIDSink(opentelemetry.SpanContextSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { a = r }))),
+		opentelemetry.SpanContextSink(mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { b = r }))),
 		mtel.SinkFunc(func(_ context.Context, r mtel.Record) { plain = r }),
 	))
 	app.Event(both, "job.started", nil)
-	if a.Context["trace_id"] != parent[3:35] || b.Context["trace_id"] != span.TraceID().String() || len(plain.Context) != 0 {
+	if !reflect.DeepEqual(a.Context, map[string]string{"trace_id": parent[3:35]}) ||
+		!reflect.DeepEqual(b.Context, map[string]string{"trace_id": span.TraceID().String(), "span_id": span.SpanID().String()}) ||
+		len(plain.Context) != 0 {
 		t.Fatal(a, b, plain)
 	}
 	app.Event(mtel.With(both, "trace_id", ""), "job.ended", nil)
 	for _, r := range []mtel.Record{a, b, plain} {
-		if id, ok := r.Context["trace_id"]; !ok || id != "" {
+		if !reflect.DeepEqual(r.Context, map[string]string{"trace_id": ""}) {
+			t.Fatal(r)
+		}
+	}
+	app.Event(mtel.With(both, "span_id", "other"), "job.conflicting", nil)
+	for _, r := range []mtel.Record{a, b} {
+		if !reflect.DeepEqual(r.Context, map[string]string{"span_id": "other"}) {
+			t.Fatal(r)
+		}
+	}
+	app.Event(mtel.With(both, "span_id", span.SpanID().String()), "job.matching", nil)
+	for _, r := range []mtel.Record{a, b} {
+		if !reflect.DeepEqual(r.Context, map[string]string{"trace_id": span.TraceID().String(), "span_id": span.SpanID().String()}) {
 			t.Fatal(r)
 		}
 	}

@@ -280,9 +280,11 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		}
 		for k, v := range original {
 			prefix, field, _ := strings.Cut(k, ".")
+			_, bodyKey := body[field]
 			_, sourceKey := local[field]
 			_, contextKey := r.Context[field]
 			if k == "" || k == "body" || k == "context" || k == "source" || k == "body.attributes" ||
+				(prefix == "body" && !span.Event && bodyKey) ||
 				(prefix == "source" && sourceKey) || (prefix == "context" && contextKey) {
 				continue
 			}

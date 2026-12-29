@@ -33,11 +33,11 @@ func ExampleNewSpanProcessor() {
 	span.End()
 }
 
-func ExampleTraceIDSink() {
+func ExampleSpanContextSink() {
 	provider := sdktrace.NewTracerProvider()
 	defer provider.Shutdown(context.Background())
 	ctx, span := provider.Tracer("uploads").Start(context.Background(), "index")
 	defer span.End()
-	app := mtel.New(nil, opentelemetry.TraceIDSink(mtel.TerminalSink{}))
+	app := mtel.New(nil, opentelemetry.SpanContextSink(mtel.TerminalSink{}))
 	app.Event(ctx, "file.indexed", nil)
 }

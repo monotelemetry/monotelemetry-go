@@ -156,7 +156,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	sc := span.SpanContext()
 	trace.SpanFromContext(child).AddEvent("log", trace.WithTimestamp(at.Add(time.Second)),
 		trace.WithAttributes(attribute.Int("quantity", 4), attribute.String("level", "info"), attribute.String("msg", "reserved"), attribute.String("message", "item")))
-	span.SetAttributes(attribute.Int("count", 4))
+	span.SetAttributes(attribute.Int("count", 4), attribute.Int("body.duration_s", 42))
 	span.SetStatus(codes.Error, "shortage")
 	span.End(trace.WithTimestamp(at.Add(2 * time.Second)))
 	span.AddEvent("ignored")
@@ -238,7 +238,10 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetStringValue() != name {
 			t.Fatal(i, entry)
 		}
-		if entry.EventName != name || body["duration_ms"] != nil || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
+		if entry.EventName != name || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
+			t.Fatal(i, entry)
+		}
+		if _, timed := body["duration_s"]; timed != (name == "span.ended") {
 			t.Fatal(i, entry)
 		}
 		if i < 3 && (entry.TimeUnixNano != uint64(at.Add(time.Duration(i)*time.Second).UnixNano()) || inherited["product_id"].GetStringValue() != "P42") {
@@ -253,7 +256,11 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 			if i == 2 {
-				if body["attributes"] != nil || body["trace_flags"] != nil || body["status"].GetStringValue() != "error" || body["status_message"].GetStringValue() != "shortage" || attrs["count"].GetIntValue() != 4 {
+				original := values(body["attributes"].GetKvlistValue().GetValues())
+				if body["duration_s"].GetDoubleValue() != 2 || original["body.duration_s"].GetIntValue() != 42 {
+					t.Fatal(entry)
+				}
+				if body["trace_flags"] != nil || body["status"].GetStringValue() != "error" || body["status_message"].GetStringValue() != "shortage" || attrs["count"].GetIntValue() != 4 {
 					t.Fatal(entry)
 				}
 				links := body["links"].GetArrayValue().GetValues()

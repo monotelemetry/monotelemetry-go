@@ -97,7 +97,7 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"num_rows_inserted":%d}`, len(rows))
 	})
-	emitter := mtel.New(nil, opentelemetry.TraceIDSink(sink))
+	emitter := mtel.New(nil, opentelemetry.SpanContextSink(sink))
 	span := trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2},
 	})
@@ -108,7 +108,7 @@ func TestTraceContextAcrossAppend(t *testing.T) {
 	sink.Shutdown(t.Context())
 	close(received)
 	for _, want := range []map[string]string{
-		{"trace_id": span.TraceID().String()},
+		{"trace_id": span.TraceID().String(), "span_id": span.SpanID().String()},
 		{"trace_id": "own"},
 		{},
 	} {
