@@ -143,7 +143,7 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 	}
 	var pcs [1]uintptr
 	runtime.Callers(3, pcs[:])
-	ctx, source := bridge.Caller(ctx, pcs[0])
+	source := bridge.Caller(pcs[0])
 	var copied bool
 	for key, item := range body {
 		switch v := item.(type) {
@@ -169,7 +169,7 @@ func (e *Emitter) Capture(ctx context.Context, r Record) {
 	if sink == nil {
 		return
 	}
-	generated := ctx.Value(bridge.LogKey{}) != nil || ctx.Value(bridge.SpanKey{}) != nil
+	generated := ctx.Value(bridge.Generated{}) != nil
 	e.capture(ctx, sink, r, generated)
 }
 
@@ -195,9 +195,6 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 		}
 	}
 	r.Context = inherited
-	if correlate := bridge.Correlate.Load(); correlate != nil && ctx.Value(bridge.SpanKey{}) == nil && ctx.Value(bridge.LogKey{}) == nil {
-		r.Context = (*correlate)(ctx, e, inherited)
-	}
 	if r.Body == nil {
 		r.Body = Fields{}
 	}

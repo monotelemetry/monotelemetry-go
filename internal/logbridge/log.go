@@ -11,8 +11,6 @@ import (
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/bridge"
-	"go.monotelemetry.io/mtel/internal/otelcontext"
-	"go.opentelemetry.io/otel/trace"
 )
 
 func JSONValue(value any) any {
@@ -81,16 +79,10 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if name == "" {
 		name = "log"
 	}
-	var overrides map[string]string
 	set := func(key, value string) {
 		if _, exists := body[key]; !exists {
 			body[key] = value
-			return
 		}
-		if overrides == nil {
-			overrides = make(map[string]string)
-		}
-		overrides[key] = value
 	}
 	set(slog.LevelKey, level)
 	set(slog.MessageKey, message)
@@ -103,13 +95,13 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if f.Stacktrace != "" {
 		set("stacktrace", f.Stacktrace)
 	}
-	ctx = context.WithValue(ctx, bridge.LogKey{}, bridge.Log{
-		Overrides: overrides,
-		Named:     f.Logger != "",
-		Stack:     f.Stacktrace != "",
-		ErrorPath: f.errorPath,
-	})
-	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, trace.SpanContextFromContext(ctx))
-	ctx, source := bridge.Caller(ctx, pc)
-	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source, Context: fields})
+	source := bridge.Caller(pc)
+	if len(f.errorPath) > 0 {
+		if source == nil {
+			source = make(map[string]any)
+		}
+		source["error_path"] = f.errorPath
+	}
+	ctx = context.WithValue(ctx, bridge.Generated{}, true)
+	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
 }

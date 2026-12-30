@@ -59,7 +59,7 @@ func TestCapturedSpansAndLogsKeepConflictingIDs(t *testing.T) {
 	}
 }
 
-func TestNativeEventsFollowUnsampledSpansWithoutChangingBaggage(t *testing.T) {
+func TestOnlyWrappedSinksFollowUnsampledSpansWithoutChangingBaggage(t *testing.T) {
 	var events []mtel.Record
 	wire := propagation.Propagator{}
 	sink := mtel.SinkFunc(func(ctx context.Context, event mtel.Record) {
@@ -68,7 +68,7 @@ func TestNativeEventsFollowUnsampledSpansWithoutChangingBaggage(t *testing.T) {
 		}
 		events = append(events, event)
 	})
-	app, other := mtel.New(nil, sink), mtel.New(nil, sink)
+	app, other := mtel.New(nil, opentelemetry.SpanContextSink(sink)), mtel.New(nil, sink)
 	processor := opentelemetry.NewSpanProcessor(app)
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()), sdktrace.WithSpanProcessor(processor))
 	defer provider.Shutdown(t.Context())
@@ -105,7 +105,7 @@ func TestNativeEventsFollowUnsampledSpansWithoutChangingBaggage(t *testing.T) {
 	ids["span_id"] = outer.SpanID().String()
 	nested := maps.Clone(ids)
 	nested["span_id"] = inner.SpanID().String()
-	want := []map[string]string{ids, fields, nested, nested, ids, fields}
+	want := []map[string]string{ids, fields, nested, nested, fields, ids}
 	if len(events) != len(want) {
 		t.Fatalf("events: %v", events)
 	}

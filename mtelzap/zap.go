@@ -78,7 +78,7 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 		}
 	}
 	normalize(enc.Fields, path)
-	native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
+	native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.CapitalString(), e.Message, enc.Fields)
 	return nil
 }
 

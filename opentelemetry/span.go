@@ -28,7 +28,6 @@ type processor struct {
 
 // NewSpanProcessor records each completed span at its start time and its events at their own times.
 func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor {
-	trackProcessor(e, 1)
 	return &processor{emitter: e}
 }
 
@@ -59,14 +58,6 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	ctx := stored.(context.Context)
 	emitter := mtel.EmitterFromContext(ctx)
 	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, sc)
-	scope := s.InstrumentationScope()
-	resource := s.Resource()
-	native := bridge.Span{
-		Scope: scope.Name, Version: scope.Version, ScopeSchema: scope.SchemaURL,
-		ScopeAttributes: fromAttributes(scope.Attributes.ToSlice()),
-		Resource:        fromAttributes(resource.Attributes()), ResourceSchema: resource.SchemaURL(),
-		DroppedAttributes: s.DroppedAttributes(),
-	}
 	body := spanFields(s)
 	if d := s.EndTime().Sub(s.StartTime()); d >= 0 {
 		body["duration_s"] = d.Seconds()
@@ -100,14 +91,13 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	if len(links) > 0 {
 		body["links"] = links
 	}
-	emitter.Capture(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{
-		Time: s.StartTime(), Name: "span", Body: body, Source: source(s, attrs), Context: fields,
+	ctx = context.WithValue(ctx, bridge.Generated{}, true)
+	emitter.Capture(ctx, mtel.Record{
+		Time: s.StartTime(), Name: "span", Body: body, Source: source(s, attrs, 0, false), Context: fields,
 	})
-	native.Event = true
 	for _, event := range s.Events() {
-		native.DroppedAttributes = event.DroppedAttributeCount
-		emitter.Capture(context.WithValue(ctx, bridge.SpanKey{}, native), mtel.Record{
-			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes), Context: fields,
+		emitter.Capture(ctx, mtel.Record{
+			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes, event.DroppedAttributeCount, true), Context: fields,
 		})
 	}
 }
@@ -158,8 +148,32 @@ func attributeValue(v attribute.Value) any {
 	}
 }
 
-func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue) mtel.Fields {
-	source := mtel.Fields{"component": s.InstrumentationScope().Name}
+func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue, dropped int, event bool) mtel.Fields {
+	scope := s.InstrumentationScope()
+	source := mtel.Fields{"component": scope.Name}
+	if event {
+		source["trace_flags"] = int(s.SpanContext().TraceFlags())
+	}
+	if scope.Version != "" {
+		source["scope_version"] = scope.Version
+	}
+	if scope.SchemaURL != "" {
+		source["scope_schema_url"] = scope.SchemaURL
+	}
+	if scope.Attributes.Len() != 0 {
+		source["scope_attributes"] = fromAttributes(scope.Attributes.ToSlice())
+	}
+	if res := s.Resource(); res != nil {
+		if res.Len() != 0 {
+			source["resource"] = fromAttributes(res.Attributes())
+		}
+		if res.SchemaURL() != "" {
+			source["resource_schema_url"] = res.SchemaURL()
+		}
+	}
+	if dropped > 0 {
+		source["dropped_attributes_count"] = dropped
+	}
 	var file string
 	var line int64
 	for _, a := range attrs {
@@ -182,7 +196,6 @@ func (p *processor) ForceFlush(context.Context) error {
 
 func (p *processor) Shutdown(context.Context) error {
 	if !p.closed.Swap(true) {
-		trackProcessor(p.emitter, -1)
 		p.active.Clear()
 	}
 	return nil
