@@ -89,16 +89,16 @@ To store events, [create the table and choose a database sink](https://monotelem
 
 For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Delivery failures go to standard error.
 
-Use `mtel.New` for an independent emitter. `mtel.WithEmitter(ctx, app)` selects it for downstream calls and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/go#local-emitter) for filtering and sending events to multiple destinations.
+Use `mtel.New` for an independent emitter. `mtel.WithEmitter(ctx, app)` selects it for downstream calls and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/go#custom-emitters-and-routing) for filtering and sending events to multiple destinations.
 
 ## Integrations
 
 Enable propagation only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
 
-- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/go#context-propagation) — net/http and gRPC.
+- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/go#http-and-grpc-propagation) — net/http and gRPC.
 - [Database sinks](https://monotelemetry.io/docs/sdk/go#database-sinks) — BigQuery, ClickHouse, DuckDB, PostgreSQL, ScopeDB and Snowflake.
-- [Log and span capture](https://monotelemetry.io/docs/sdk/go#capture) — slog, zap and OpenTelemetry spans.
-- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/go#export-events) — use an existing logger provider or configure an OTLP exporter.
+- [Log and span capture](https://monotelemetry.io/docs/sdk/go#log-and-span-capture) — slog, zap and OpenTelemetry spans.
+- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/go#opentelemetry-export) — use an existing logger provider or configure an OTLP exporter.
 
 ## Look up an API
 
