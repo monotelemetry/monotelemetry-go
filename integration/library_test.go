@@ -27,7 +27,7 @@ func TestLibraryUsesApplicationEmitter(t *testing.T) {
 		t.Fatal(err)
 	}
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	ctx = propagation.Propagator{}.ExtractTrace(ctx, []string{parent}, nil)
+	ctx = propagation.ExtractTrace(ctx, []string{parent}, nil)
 	local := mtel.WithEmitter(ctx, mtel.New(mtel.Fields{"service": "job"}, sink))
 	comments.Post(local, "C1")
 	comments.Post(ctx, "C2")

@@ -33,11 +33,10 @@ func canonicalRequest(r *http.Request) *http.Request {
 
 // Handler extracts Baggage and Trace Context before calling next with the derived request context.
 func Handler(next http.Handler) http.Handler {
-	p := propagation.Propagator{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := canonicalRequest(r).Header
-		ctx := p.Extract(r.Context(), headers.Values("Baggage"))
-		ctx = p.ExtractTrace(ctx, headers.Values("Traceparent"), headers.Values("Tracestate"))
+		ctx := propagation.Extract(r.Context(), headers.Values("Baggage"))
+		ctx = propagation.ExtractTrace(ctx, headers.Values("Traceparent"), headers.Values("Tracestate"))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -79,11 +78,10 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	original := r
 	r = canonicalRequest(r)
-	p := propagation.Propagator{}
-	value := p.Inject(r.Context(), r.Header.Values("Baggage"))
+	value := propagation.Inject(r.Context(), r.Header.Values("Baggage"))
 	var parent, state string
 	if len(r.Header.Values("Traceparent")) == 0 && len(r.Header.Values("Tracestate")) == 0 {
-		parent, state = p.InjectTrace(r.Context())
+		parent, state = propagation.InjectTrace(r.Context())
 	}
 	if value != "" || parent != "" {
 		if r == original {

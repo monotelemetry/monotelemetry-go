@@ -31,7 +31,10 @@ type QueueConfig struct {
 	MaxBufferedBytes int
 }
 
+type owners = bridge.Owners
+
 type Sink struct {
+	owners
 	backend  string
 	validate func([]byte) string
 	queue    chan []byte

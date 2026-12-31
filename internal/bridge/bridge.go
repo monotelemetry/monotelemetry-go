@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 type Suppress struct{}
@@ -37,4 +38,17 @@ func Caller(pc uintptr) map[string]any {
 		source["function"] = path
 	}
 	return source
+}
+
+type Owners struct {
+	count atomic.Int64
+}
+
+func (o *Owners) owners() *atomic.Int64 { return &o.count }
+
+func OwnersOf(s any) *atomic.Int64 {
+	if w, ok := s.(interface{ owners() *atomic.Int64 }); ok {
+		return w.owners()
+	}
+	return nil
 }

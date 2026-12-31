@@ -19,9 +19,6 @@ const (
 	maxMembers = 64
 )
 
-// Propagator reads and writes wire headers. Its zero value is ready to use.
-type Propagator struct{}
-
 var token = regexp.MustCompile("^[a-zA-Z0-9!#$%&'*+.^_`|~-]+$")
 
 func validValue(raw string) bool {
@@ -60,7 +57,7 @@ func properties(raw string) (string, bool) {
 }
 
 // Inject merges shared fields into outgoing Baggage, keeping existing members and their properties.
-func (p Propagator) Inject(ctx context.Context, existing []string) string {
+func Inject(ctx context.Context, existing []string) string {
 	current := bridge.Fields(ctx)
 	values := current.Values
 	n := 0
@@ -116,7 +113,7 @@ func (p Propagator) Inject(ctx context.Context, existing []string) string {
 }
 
 // Extract adds missing fields from incoming Baggage without replacing local values.
-func (p Propagator) Extract(ctx context.Context, headers []string) context.Context {
+func Extract(ctx context.Context, headers []string) context.Context {
 	if len(headers) == 0 {
 		return ctx
 	}

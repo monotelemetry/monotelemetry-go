@@ -149,7 +149,7 @@ func TraceIDSink(next Sink) Sink {
 		if hasTrace || hasSpan {
 			return r
 		}
-		parent, _ := propagation.Propagator{}.InjectTrace(ctx)
+		parent, _ := propagation.InjectTrace(ctx)
 		if parent != "" {
 			fields := make(map[string]string, len(r.Context)+1)
 			maps.Copy(fields, r.Context)
@@ -216,7 +216,7 @@ func (e *Emitter) Flush(ctx context.Context) {
 	e.finish(ctx, false)
 }
 
-// Shutdown asks sinks to drain and stop, falling back to Flush for sinks without Shutdown. Call it before closing downstream clients.
+// Shutdown stops this emitter and drains its sinks. The last emitter using a database sink stops the writer. Call it before closing downstream clients.
 func (e *Emitter) Shutdown(ctx context.Context) {
 	e.finish(ctx, true)
 }
@@ -226,32 +226,19 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 		return
 	}
 	ctx = context.WithValue(ctx, bridge.Suppress{}, true)
-	seen := make(map[Sink]bool)
-	var visit func(Sink)
-	visit = func(s Sink) {
-		switch sink := s.(type) {
-		case multiSink:
-			for _, child := range sink {
-				visit(child)
-			}
-			return
-		case nameFilter:
-			visit(sink.Sink)
-			return
-		case eventFilter:
-			visit(sink.Sink)
-			return
-		case mapSink:
-			visit(sink.Sink)
-			return
-		}
-		if reflect.ValueOf(s).Kind() == reflect.Pointer {
-			if seen[s] {
-				return
-			}
-			seen[s] = true
-		}
+	first := shutdown && !e.closed.Swap(true)
+	eachSink(e.sink, func(s Sink) {
+		stop := shutdown
 		if shutdown {
+			if owners := bridge.OwnersOf(s); owners != nil {
+				if first {
+					stop = owners.Add(-1) == 0
+				} else {
+					stop = owners.Load() == 0
+				}
+			}
+		}
+		if stop {
 			switch closer := s.(type) {
 			case interface{ Shutdown(context.Context) }:
 				closer.Shutdown(ctx)
@@ -271,6 +258,36 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 				bridge.Warn("sink flush failed")
 			}
 		}
+	})
+}
+
+func eachSink(root Sink, f func(Sink)) {
+	seen := make(map[Sink]bool)
+	var visit func(Sink)
+	visit = func(s Sink) {
+		switch sink := s.(type) {
+		case multiSink:
+			for _, child := range sink {
+				visit(child)
+			}
+			return
+		case nameFilter:
+			visit(sink.Sink)
+			return
+		case eventFilter:
+			visit(sink.Sink)
+			return
+		case mapSink:
+			visit(sink.Sink)
+			return
+		}
+		if v := reflect.ValueOf(s); v.Kind() == reflect.Pointer {
+			if v.IsNil() || seen[s] {
+				return
+			}
+			seen[s] = true
+		}
+		f(s)
 	}
-	visit(e.sink)
+	visit(root)
 }

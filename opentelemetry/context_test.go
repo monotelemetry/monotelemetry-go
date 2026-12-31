@@ -61,9 +61,8 @@ func TestCapturedSpansAndLogsKeepConflictingIDs(t *testing.T) {
 
 func TestOnlyWrappedSinksFollowUnsampledSpansWithoutChangingBaggage(t *testing.T) {
 	var events []mtel.Record
-	wire := propagation.Propagator{}
 	sink := mtel.SinkFunc(func(ctx context.Context, event mtel.Record) {
-		if got := wire.Inject(ctx, nil); got != "file_id=F42" {
+		if got := propagation.Inject(ctx, nil); got != "file_id=F42" {
 			t.Fatalf("%s: baggage %q", event.Name, got)
 		}
 		events = append(events, event)

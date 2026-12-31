@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"math"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +36,14 @@ func TestDuckDBBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	other := mtel.New(nil, mtel.MultiSink(mtel.TraceIDSink(sink), mtel.FilterByName(sink, func(string) bool { return false })))
+	other.Event(ctx, "writer.started", nil)
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() { other.Shutdown(ctx) })
+	}
+	group.Wait()
+	other.Event(ctx, "writer.closed", nil)
 	at := time.Date(2026, 5, 14, 17, 12, 8, 123456789, time.FixedZone("UTC+8", 8*60*60))
 	stats := []any{uint64(math.MaxUint64), true, nil, mtel.Fields{"text": "O'Brien 的评论"}}
 	for i, mentions := range []int{2, 1} {
@@ -57,7 +66,13 @@ ORDER BY time LIMIT 1`).Scan(&first, &stored)
 	if !first.Equal(at) || stored != `[18446744073709551615,true,null,{"text":"O'Brien 的评论"}]` {
 		t.Fatal(first, stored)
 	}
-	sink.Shutdown(ctx)
+	emitter.Shutdown(ctx)
+	sink.Emit(ctx, mtel.Record{Name: "writer.closed"})
+	sink.Flush(ctx)
+	var rows int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM events").Scan(&rows); err != nil || rows != 3 {
+		t.Fatal(rows, err)
+	}
 	var minute time.Time
 	var comments, mentions int
 	err = db.QueryRowContext(ctx, `SELECT date_trunc('minute', time) AS minute,

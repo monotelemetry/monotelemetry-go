@@ -61,7 +61,7 @@ func TestTraceRelay(t *testing.T) {
 		if output.Context["trace_id"] != parent[3:35] {
 			t.Fatalf("active: %v", output)
 		}
-		if p, s := (propagation.Propagator{}).InjectTrace(active); p != parent || s != state {
+		if p, s := propagation.InjectTrace(active); p != parent || s != state {
 			t.Error("active span changed forwarded headers")
 		}
 		emitter.Event(mtel.With(ctx, "trace_id", "own"), "comment.hidden", nil)
@@ -72,14 +72,13 @@ func TestTraceRelay(t *testing.T) {
 }
 
 func TestTraceFieldsInBaggageAreIndependent(t *testing.T) {
-	p := propagation.Propagator{}
 	const fields = "spanId=app,trace_id=custom;flag,traceparent=local,tracestate=opaque"
-	ctx := p.Extract(t.Context(), []string{fields})
-	ctx = p.ExtractTrace(ctx, []string{parent}, []string{"vendor=one"})
-	if got := p.Inject(ctx, nil); got != fields {
+	ctx := propagation.Extract(t.Context(), []string{fields})
+	ctx = propagation.ExtractTrace(ctx, []string{parent}, []string{"vendor=one"})
+	if got := propagation.Inject(ctx, nil); got != fields {
 		t.Fatalf("baggage: %q", got)
 	}
-	if a, b := p.InjectTrace(ctx); a != parent || b != "vendor=one" {
+	if a, b := propagation.InjectTrace(ctx); a != parent || b != "vendor=one" {
 		t.Fatalf("trace: %q %q", a, b)
 	}
 	if got, ok := mtel.Get(ctx, "trace_id"); !ok || got != "custom" {
@@ -88,80 +87,76 @@ func TestTraceFieldsInBaggageAreIndependent(t *testing.T) {
 }
 
 func TestInvalidTracePair(t *testing.T) {
-	p := propagation.Propagator{}
 	for _, parents := range [][]string{{parent, parent}, {"00-00000000000000000000000000000000-00f067aa0ba902b7-01"}, {parent + "-extra"}, {""}, nil} {
-		ctx := p.ExtractTrace(t.Context(), parents, []string{"vendor=value"})
-		if a, b := p.InjectTrace(ctx); a != "" || b != "" {
+		ctx := propagation.ExtractTrace(t.Context(), parents, []string{"vendor=value"})
+		if a, b := propagation.InjectTrace(ctx); a != "" || b != "" {
 			t.Fatalf("invalid pair forwarded: %q %q", a, b)
 		}
 	}
-	ctx := p.ExtractTrace(t.Context(), []string{parent}, []string{"invalid"})
-	if a, b := p.InjectTrace(ctx); a != parent || b != "" {
+	ctx := propagation.ExtractTrace(t.Context(), []string{parent}, []string{"invalid"})
+	if a, b := propagation.InjectTrace(ctx); a != parent || b != "" {
 		t.Fatalf("parent lost: %q %q", a, b)
 	}
 }
 
 func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
 	const future = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03-extension"
-	p := propagation.Propagator{}
 	for _, c := range []struct{ state, want string }{
 		{"a=one, ,1@vendor=two", "a=one, ,1@vendor=two"},
 		{"a =one", ""},
 		{"a=one,a=two", ""},
 		{"a=one\n", ""},
 	} {
-		ctx := p.ExtractTrace(t.Context(), []string{future}, []string{c.state})
-		if parent, state := p.InjectTrace(ctx); parent != future || state != c.want {
+		ctx := propagation.ExtractTrace(t.Context(), []string{future}, []string{c.state})
+		if parent, state := propagation.InjectTrace(ctx); parent != future || state != c.want {
 			t.Errorf("got parent %q and state %q for %q", parent, state, c.state)
 		}
 	}
 }
 
 func TestInjectBaggageRequiresRoomForAllMissingMembers(t *testing.T) {
-	p := propagation.Propagator{}
 	ctx := mtel.With(mtel.With(t.Context(), "a", "1"), "b", "=")
 	var members []string
 	for i := range 63 {
 		members = append(members, fmt.Sprintf("k%d=x", i))
 	}
-	if p.Inject(ctx, members) != "" {
+	if propagation.Inject(ctx, members) != "" {
 		t.Fatal("partially injected into 63 existing members")
 	}
 	members[0] = "a=;origin=edge"
-	full := p.Inject(ctx, members)
-	if full != strings.Join(members, ",")+",b=%3D" || p.Inject(ctx, []string{full}) != "" {
+	full := propagation.Inject(ctx, members)
+	if full != strings.Join(members, ",")+",b=%3D" || propagation.Inject(ctx, []string{full}) != "" {
 		t.Fatal("expected only the missing member to fill the last slot")
 	}
 
 	const suffix = ",a=1,b=%3D"
 	existing := "x=" + strings.Repeat("z", 8192-2-len(suffix))
-	if p.Inject(ctx, []string{existing}) != existing+suffix {
+	if propagation.Inject(ctx, []string{existing}) != existing+suffix {
 		t.Fatal("rejected an exact fit")
 	}
-	if p.Inject(ctx, []string{existing + "z"}) != "" {
+	if propagation.Inject(ctx, []string{existing + "z"}) != "" {
 		t.Fatal("partially injected past the encoded byte limit")
 	}
-	if p.Inject(mtel.With(ctx, "c", strings.Repeat("x", 8193)), nil) != "" {
+	if propagation.Inject(mtel.With(ctx, "c", strings.Repeat("x", 8193)), nil) != "" {
 		t.Fatal("sent a partial header without existing baggage")
 	}
 }
 
 func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
-	p := propagation.Propagator{}
 	var members []string
 	for i := range 64 {
 		members = append(members, fmt.Sprintf("k%d=%s", i, strings.Repeat("x", 20)))
 	}
 	full := strings.Join(members, ",")
-	ctx := p.Extract(t.Context(), []string{full})
+	ctx := propagation.Extract(t.Context(), []string{full})
 	if _, ok := mtel.Get(ctx, "k63"); !ok {
 		t.Fatal("lost the last member")
 	}
-	ctx = p.Extract(t.Context(), []string{full, "more=1"})
+	ctx = propagation.Extract(t.Context(), []string{full, "more=1"})
 	if _, ok := mtel.Get(ctx, "k0"); ok {
 		t.Fatal("accepted an oversized header")
 	}
-	ctx = p.Extract(t.Context(), []string{"valid=1,bad=%ZZ,utf=%FF%FF_%F0%9F%8E"})
+	ctx = propagation.Extract(t.Context(), []string{"valid=1,bad=%ZZ,utf=%FF%FF_%F0%9F%8E"})
 	if _, ok := mtel.Get(ctx, "bad"); ok {
 		t.Fatal("accepted invalid percent escape")
 	}
@@ -169,14 +164,14 @@ func TestCombinedHeaderLimitsAndInvalidEncoding(t *testing.T) {
 		t.Errorf("invalid UTF-8 decoded as %q", value)
 	}
 	state := "," + strings.Join(members[:32], ",")
-	ctx = p.ExtractTrace(t.Context(), []string{parent}, []string{state})
-	if _, got := p.InjectTrace(ctx); got != state {
+	ctx = propagation.ExtractTrace(t.Context(), []string{parent}, []string{state})
+	if _, got := propagation.InjectTrace(ctx); got != state {
 		t.Fatalf("lost valid tracestate: %q", got)
 	}
 }
 
 func TestTraceIDSinkOrder(t *testing.T) {
-	ctx := propagation.Propagator{}.ExtractTrace(t.Context(), []string{parent}, nil)
+	ctx := propagation.ExtractTrace(t.Context(), []string{parent}, nil)
 	span := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
 	both := trace.ContextWithSpanContext(ctx, span)
 	var a, b, plain mtel.Record
@@ -259,7 +254,7 @@ func TestHTTPPropagationPreservesMixedCaseHeaders(t *testing.T) {
 	incoming := httptest.NewRequest("GET", "/", nil)
 	incoming.Header = http.Header{"baggage": {"tenant=local,user=U7"}, "TRACEPARENT": {parent}}
 	mtelhttp.Handler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if got, _ := (propagation.Propagator{}).InjectTrace(r.Context()); got != parent {
+		if got, _ := propagation.InjectTrace(r.Context()); got != parent {
 			t.Fatalf("missing incoming parent: %q", got)
 		}
 		req, err := http.NewRequestWithContext(r.Context(), "GET", server.URL, nil)
@@ -308,7 +303,7 @@ func TestRedirectChain(t *testing.T) {
 	}))
 	defer original.Close()
 	ctx := mtel.With(t.Context(), "post_id", "P42")
-	ctx = propagation.Propagator{}.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
+	ctx = propagation.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
 	client := &http.Client{Transport: mtelhttp.Transport(nil)}
 	req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
 	if err != nil {
@@ -325,9 +320,8 @@ func TestRedirectChain(t *testing.T) {
 }
 
 func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
-	p := propagation.Propagator{}
 	const header = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b"
-	ctx := p.Extract(t.Context(), []string{header})
+	ctx := propagation.Extract(t.Context(), []string{header})
 	var received mtel.Record
 	emitter := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		received = r
@@ -338,37 +332,36 @@ func TestBaggagePropertiesFollowInheritedFieldsOnly(t *testing.T) {
 	}
 	for _, value := range []string{"P42", "P43"} {
 		child := mtel.With(ctx, "post_id", value)
-		if got := p.Inject(child, nil); got != "post_id="+value+",user_id=U7;vendor=a=b" {
+		if got := propagation.Inject(child, nil); got != "post_id="+value+",user_id=U7;vendor=a=b" {
 			t.Fatalf("override: %s", got)
 		}
 	}
-	nested := p.Extract(ctx, []string{"post_id=P9;other,extra=1;flag"})
-	if got := p.Inject(nested, nil); got != "extra=1;flag,"+header {
+	nested := propagation.Extract(ctx, []string{"post_id=P9;other,extra=1;flag"})
+	if got := propagation.Inject(nested, nil); got != "extra=1;flag,"+header {
 		t.Fatal(got)
 	}
-	if got := p.Inject(ctx, []string{"post_id=explicit;manual"}); got != "post_id=explicit;manual,user_id=U7;vendor=a=b" {
+	if got := propagation.Inject(ctx, []string{"post_id=explicit;manual"}); got != "post_id=explicit;manual,user_id=U7;vendor=a=b" {
 		t.Fatal(got)
 	}
-	if got := p.Inject(ctx, nil); got != header {
+	if got := propagation.Inject(ctx, nil); got != header {
 		t.Fatalf("parent mutated: %s", got)
 	}
 }
 
 func TestBaggagePropertyValidationAndBudget(t *testing.T) {
-	p := propagation.Propagator{}
-	ctx := p.Extract(t.Context(), []string{"a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue", "a=2,b=3;"})
-	if got := p.Inject(ctx, nil); got != "a=2,b=2;flag;k=v" {
+	ctx := propagation.Extract(t.Context(), []string{"a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue", "a=2,b=3;"})
+	if got := propagation.Inject(ctx, nil); got != "a=2,b=2;flag;k=v" {
 		t.Fatal(got)
 	}
 	raw := "a=1;v=" + strings.Repeat("x", 8192-6)
-	ctx = p.Extract(t.Context(), []string{raw})
-	if got := p.Inject(ctx, nil); got != raw {
+	ctx = propagation.Extract(t.Context(), []string{raw})
+	if got := propagation.Inject(ctx, nil); got != raw {
 		t.Fatal("missing exact-limit baggage")
 	}
-	if got := p.Inject(ctx, []string{"b=2"}); got != "" {
+	if got := propagation.Inject(ctx, []string{"b=2"}); got != "" {
 		t.Fatal("exceeded budget")
 	}
-	if got := p.Inject(p.Extract(t.Context(), []string{raw + "x"}), nil); got != "" {
+	if got := propagation.Inject(propagation.Extract(t.Context(), []string{raw + "x"}), nil); got != "" {
 		t.Fatal("accepted oversized baggage")
 	}
 }

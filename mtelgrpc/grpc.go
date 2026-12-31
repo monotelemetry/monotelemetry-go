@@ -24,13 +24,12 @@ func NewClientHandler() stats.Handler {
 }
 
 func (h handler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
-	p := propagation.Propagator{}
 	if !h.client {
-		ctx = p.Extract(ctx, metadata.ValueFromIncomingContext(ctx, "baggage"))
-		return p.ExtractTrace(ctx, metadata.ValueFromIncomingContext(ctx, "traceparent"), metadata.ValueFromIncomingContext(ctx, "tracestate"))
+		ctx = propagation.Extract(ctx, metadata.ValueFromIncomingContext(ctx, "baggage"))
+		return propagation.ExtractTrace(ctx, metadata.ValueFromIncomingContext(ctx, "traceparent"), metadata.ValueFromIncomingContext(ctx, "tracestate"))
 	}
 	md, _ := metadata.FromOutgoingContext(ctx)
-	if v := p.Inject(ctx, md.Get("baggage")); v != "" {
+	if v := propagation.Inject(ctx, md.Get("baggage")); v != "" {
 		if md == nil {
 			md = metadata.MD{}
 		}
@@ -38,7 +37,7 @@ func (h handler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Contex
 		ctx = metadata.NewOutgoingContext(ctx, md)
 	}
 	if len(md.Get("traceparent")) == 0 && len(md.Get("tracestate")) == 0 {
-		parent, state := p.InjectTrace(ctx)
+		parent, state := propagation.InjectTrace(ctx)
 		if parent != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, "traceparent", parent)
 		}

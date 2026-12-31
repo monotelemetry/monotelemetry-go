@@ -9,6 +9,7 @@ import (
 	"maps"
 	"reflect"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,13 +37,18 @@ type Record struct {
 type Emitter struct {
 	source Fields
 	sink   Sink
+	closed *atomic.Bool
 }
 
 var current atomic.Pointer[Emitter]
+var install sync.Once
 
 // Init installs a process default with a service source field. It returns an error if the sink is nil or a default already exists.
 func Init(service string, sink Sink) error {
-	return SetDefault(New(Fields{"service": service}, sink))
+	if sink == nil {
+		return errors.New("mtel: default emitter requires a sink")
+	}
+	return setDefault(func() *Emitter { return New(Fields{"service": service}, sink) })
 }
 
 // Default returns the process emitter, or nil before initialization.
@@ -58,7 +64,16 @@ func SetDefault(e *Emitter) error {
 	if e.sink == nil {
 		return errors.New("mtel: default emitter requires a sink")
 	}
-	if !current.CompareAndSwap(nil, e) {
+	return setDefault(func() *Emitter { return e })
+}
+
+func setDefault(create func() *Emitter) error {
+	installed := false
+	install.Do(func() {
+		current.Store(create())
+		installed = true
+	})
+	if !installed {
 		return errors.New("mtel: default emitter already initialized")
 	}
 	return nil
@@ -66,7 +81,12 @@ func SetDefault(e *Emitter) error {
 
 // New creates an emitter without installing it as the default. It copies the top level of source.
 func New(source Fields, sink Sink) *Emitter {
-	return &Emitter{source: maps.Clone(source), sink: sink}
+	eachSink(sink, func(s Sink) {
+		if owners := bridge.OwnersOf(s); owners != nil {
+			owners.Add(1)
+		}
+	})
+	return &Emitter{source: maps.Clone(source), sink: sink, closed: new(atomic.Bool)}
 }
 
 type emitterKey struct{}
@@ -119,7 +139,7 @@ func (e *Emitter) Event(ctx context.Context, name string, body Fields) {
 }
 
 func (e *Emitter) selectSink(ctx context.Context, name string) Sink {
-	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil {
+	if e == nil || e.sink == nil || e.closed.Load() || ctx.Value(bridge.Suppress{}) != nil {
 		return nil
 	}
 	return selectSink(e.sink, name)
