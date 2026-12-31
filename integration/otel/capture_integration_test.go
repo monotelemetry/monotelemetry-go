@@ -255,8 +255,14 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		if _, timed := body["duration_s"]; timed != (name == "span") {
 			t.Fatal(i, entry)
 		}
-		if i < 2 && (entry.TimeUnixNano != uint64(at.Add(time.Duration(i)*time.Second).UnixNano()) || inherited["product_id"].GetStringValue() != "P42") {
-			t.Fatal(i, entry)
+		if i < 2 {
+			want := at.Add(time.Second)
+			if name == "span" {
+				want = at.Add(2 * time.Second)
+			}
+			if entry.TimeUnixNano != uint64(want.UnixNano()) || inherited["product_id"].GetStringValue() != "P42" {
+				t.Fatal(i, entry)
+			}
 		}
 		switch i {
 		case 0:

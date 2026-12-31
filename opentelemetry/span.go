@@ -26,7 +26,7 @@ type processor struct {
 	closed  atomic.Bool
 }
 
-// NewSpanProcessor records each completed span at its start time and its events at their own times.
+// NewSpanProcessor records each completed span at its end time and its events at their own times.
 func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor {
 	return &processor{emitter: e}
 }
@@ -93,7 +93,7 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 	ctx = context.WithValue(ctx, bridge.Generated{}, true)
 	emitter.Capture(ctx, mtel.Record{
-		Time: s.StartTime(), Name: "span", Body: body, Source: source(s, attrs, 0, false), Context: fields,
+		Time: s.EndTime(), Name: "span", Body: body, Source: source(s, attrs, 0, false), Context: fields,
 	})
 	for _, event := range s.Events() {
 		emitter.Capture(ctx, mtel.Record{
