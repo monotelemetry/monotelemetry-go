@@ -70,7 +70,7 @@ func ExampleGet() {
 func ExampleEvent() {
 	sink := mtel.SinkFunc(func(_ context.Context, r mtel.Record) { fmt.Println(r.Name) })
 	ctx := mtel.WithEmitter(context.Background(), mtel.New(nil, sink))
-	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"pages": 3})
 	// Output: file.indexed
 }
 

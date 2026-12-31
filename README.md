@@ -33,13 +33,13 @@ func main() {
 	ctx := mtel.With(context.Background(), "project_id", "P7")
 	ctx = mtel.With(ctx, "file_id", "F42")
 	mtel.Event(ctx, "file.uploaded", mtel.Fields{"size_bytes": 4096})
-	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"pages": 3})
 }
 ```
 
 Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `project_id="P7"` and `file_id="F42"`.
 
-- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. Each call to `mtel.With` returns a new context. Pass it to the code that records related events.
 
@@ -61,7 +61,7 @@ import (
 )
 
 func index(ctx context.Context) {
-	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"pages": 3})
 }
 
 func main() {
