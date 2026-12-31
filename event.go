@@ -152,7 +152,7 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 	}
 	var pcs [1]uintptr
 	runtime.Callers(3, pcs[:])
-	source := bridge.Caller(pcs[0])
+	source, _ := bridge.Caller(pcs[0])
 	var copied bool
 	for key, item := range body {
 		switch v := item.(type) {

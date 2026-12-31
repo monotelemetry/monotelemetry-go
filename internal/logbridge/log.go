@@ -95,7 +95,10 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if f.Stacktrace != "" {
 		set("stacktrace", f.Stacktrace)
 	}
-	source := bridge.Caller(pc)
+	source, function := bridge.Caller(pc)
+	if function != "" {
+		source["function"] = function
+	}
 	if len(f.errorPath) > 0 {
 		if source == nil {
 			source = make(map[string]any)

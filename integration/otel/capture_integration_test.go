@@ -103,7 +103,7 @@ func TestWrappedLoggersFollowApplicationLevels(t *testing.T) {
 	s.Debug("saved")
 	zapLevel := zap.NewAtomicLevelAt(zap.WarnLevel)
 	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&output), zapLevel)
-	z := zap.New(core, mtelzap.Wrap(t.Context(), app)).With(zap.String("app", "comments"))
+	z := zap.New(core, mtelzap.Wrap(app)).With(zap.String("app", "comments"))
 	z.Info("hidden zap")
 	z.Warn("delayed")
 	zapLevel.SetLevel(zap.InfoLevel)
@@ -143,7 +143,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	emitter.Event(ctx, "item.created", mtel.Fields{"message": "item"})
 	logger.With("cache", "local").WithGroup("payload").WarnContext(ctx, "lookup", slog.Int("count", 2), "err", errors.New("missing"))
 	slog.NewLogLogger(handler, slog.LevelError).Print("legacy")
-	zap.New(mtelzap.New(ctx, emitter), zap.AddCaller()).Named("store").With(zap.String("event.name", "stock.adjusted")).Info("stored", zap.Int("quantity", 3))
+	zap.New(mtelzap.New(emitter), zap.AddCaller()).Named("store").With(mtelzap.Context(ctx), zap.String("event.name", "stock.adjusted")).Info("stored", zap.Int("quantity", 3))
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(emitter)))
 	transport = provider.Tracer("transport")
@@ -334,7 +334,7 @@ func TestCapturedLogLevelsToCollector(t *testing.T) {
 		logger.Log(t.Context(), tc.level, "lookup")
 		check(tc.level.String(), tc.severity)
 	}
-	z := zap.New(mtelzap.New(t.Context(), emitter),
+	z := zap.New(mtelzap.New(emitter),
 		zap.WithPanicHook(zapcore.WriteThenGoexit),
 		zap.WithFatalHook(zapcore.WriteThenGoexit),
 	).With(zap.String("event.name", "cache.lookup"), zap.String("message", "custom"))
@@ -365,7 +365,7 @@ func TestEquivalentLogsToCollector(t *testing.T) {
 		send.Emit(ctx, record)
 	}))
 	slog.New(mtelslog.New(emitter)).Warn("retry")
-	zap.New(mtelzap.New(t.Context(), emitter)).Warn("retry")
+	zap.New(mtelzap.New(emitter)).Warn("retry")
 	emitter.Event(t.Context(), "log", mtel.Fields{"level": "WARN", "msg": "retry"})
 	for range 3 {
 		entry := (<-records).ScopeLogs[0].LogRecords[0]
@@ -452,7 +452,7 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 	ctx := trace.ContextWithSpanContext(business, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: 0x81}))
 	logger := slog.New(mtelslog.New(emitter))
 	logger.WithGroup("payload").InfoContext(ctx, "handled", slog.Any("cause", errors.New("private")))
-	zap.New(mtelzap.New(ctx, emitter), zap.AddStacktrace(zap.ErrorLevel)).Named("cache").With(zap.Error(io.EOF)).Error("read", zap.String("error_type", "business"))
+	zap.New(mtelzap.New(emitter), zap.AddStacktrace(zap.ErrorLevel)).Named("cache").With(mtelzap.Context(ctx), zap.Error(io.EOF)).Error("read", zap.String("error_type", "business"))
 	logger.ErrorContext(ctx, "not an exception", "err", "timeout", "error.type", "domain", "error_type", "business", "exception.type", "custom", "http.method", "VERIFY")
 	emitter.Event(business, "exception", mtel.Fields{"error.type": "domain", "error_type": "business", "exception.type": "custom", "trace_id": traceID.String(), "span_id": spanID.String()})
 	if err := processor.Shutdown(t.Context()); err != nil {
@@ -617,6 +617,9 @@ func TestConfiguredSourceWinsOverCallsite(t *testing.T) {
 		if log.EventName == "file.saved" && attrs["body.component"].GetStringValue() != "payload" {
 			t.Fatal(log)
 		}
+		if log.EventName == "log" && !strings.HasSuffix(attrs["code.function.name"].GetStringValue(), ".TestConfiguredSourceWinsOverCallsite") {
+			t.Fatal(log)
+		}
 	}
 }
 
@@ -719,7 +722,7 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	sink := httpSink(t, endpoint)
 	emitter := mtel.New(nil, sink)
-	logger := zap.New(mtelzap.New(t.Context(), emitter))
+	logger := zap.New(mtelzap.New(emitter))
 	request := func(id string, n byte) context.Context {
 		sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{n}, SpanID: trace.SpanID{n}, TraceFlags: 1})
 		ctx := trace.ContextWithSpanContext(t.Context(), sc)
@@ -828,7 +831,7 @@ func TestZapConflictingKeysToCollector(t *testing.T) {
 		}
 		send.Emit(ctx, r)
 	}))
-	logger := zap.New(mtelzap.New(t.Context(), app), zap.AddStacktrace(zap.ErrorLevel)).Named("worker")
+	logger := zap.New(mtelzap.New(app), zap.AddStacktrace(zap.ErrorLevel)).Named("worker")
 	logger.Error("read", zap.NamedError("msg", io.EOF), zap.String("logger", "field"), zap.String("stacktrace", "app"), zap.String("extra", "original"))
 	scope := (<-records).ScopeLogs[0]
 	record := scope.LogRecords[0]

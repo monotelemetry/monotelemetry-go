@@ -169,7 +169,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		body := groupFields(attrs, "body")
 		source := groupFields(attrs, "source")
 		inherited := groupFields(attrs, "context")
-		if len(attrs) != 3+len(body)+len(source)+len(inherited) || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
+		if len(attrs) != 2+len(body)+len(source)+len(inherited) || attrs["code.function.name"] != nil || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
 		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["region"].GetStringValue() != "east" || inherited["tenant_id"].GetStringValue() != "T42" {

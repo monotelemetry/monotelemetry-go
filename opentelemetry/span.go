@@ -27,6 +27,7 @@ type processor struct {
 }
 
 // NewSpanProcessor records each completed span at its end time and its events at their own times.
+// A nil emitter selects the emitter in the span’s start context or the process default.
 func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor {
 	return &processor{emitter: e}
 }

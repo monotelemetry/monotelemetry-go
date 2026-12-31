@@ -11,19 +11,19 @@ import (
 func ExampleContext() {
 	app := mtel.New(mtel.Fields{"service": "uploads"}, mtel.TerminalSink{})
 	ctx := mtel.With(context.Background(), "file_id", "F42")
-	logger := zap.New(mtelzap.New(context.Background(), app))
+	logger := zap.New(mtelzap.New(app))
 	logger.Info("upload complete", mtelzap.Context(ctx))
 }
 
 func ExampleNew() {
 	app := mtel.New(mtel.Fields{"service": "uploads"}, mtel.TerminalSink{})
 	ctx := mtel.With(context.Background(), "file_id", "F42")
-	logger := zap.New(mtelzap.New(ctx, app))
+	logger := zap.New(mtelzap.New(app)).With(mtelzap.Context(ctx))
 	logger.Info("upload complete", zap.Int("size_bytes", 4096))
 }
 
 func ExampleWrap() {
 	app := mtel.New(mtel.Fields{"service": "uploads"}, mtel.TerminalSink{})
-	logger := zap.NewExample(mtelzap.Wrap(context.Background(), app))
+	logger := zap.NewExample(mtelzap.Wrap(app))
 	logger.Info("upload complete")
 }

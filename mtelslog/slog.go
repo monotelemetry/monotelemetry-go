@@ -23,10 +23,10 @@ type handler struct {
 	bound   []attributes
 }
 
-// New returns a handler that sends log entries to e. Use context-aware logging to carry shared IDs.
+// New returns a handler that sends log entries to e. A nil emitter selects the emitter in the log context or the process default.
 func New(e *mtel.Emitter) slog.Handler { return handler{emitter: e} }
 
-// Wrap keeps h and also captures entries enabled by h.
+// Wrap keeps h and also captures entries enabled by h. A nil emitter uses the log context’s emitter or the process default.
 func Wrap(h slog.Handler, e *mtel.Emitter) slog.Handler {
 	return slog.NewMultiHandler(h, handler{emitter: e, filter: h.Enabled})
 }

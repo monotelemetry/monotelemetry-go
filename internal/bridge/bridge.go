@@ -23,11 +23,11 @@ func Fields(ctx context.Context) Bindings {
 	return b
 }
 
-func Caller(pc uintptr) map[string]any {
+func Caller(pc uintptr) (map[string]any, string) {
 	if pc == 0 {
-		return nil
+		return nil, ""
 	}
-	source := make(map[string]any, 3)
+	source := make(map[string]any, 2)
 	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
 	if frame.File != "" {
 		source["code_location"] = filepath.Base(frame.File) + ":" + strconv.Itoa(frame.Line)
@@ -35,9 +35,8 @@ func Caller(pc uintptr) map[string]any {
 	if path := frame.Function; path != "" {
 		pkg, _, _ := strings.Cut(path[strings.LastIndexByte(path, '/')+1:], ".")
 		source["component"] = pkg
-		source["function"] = path
 	}
-	return source
+	return source, frame.Function
 }
 
 type Owners struct {
