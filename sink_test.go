@@ -50,13 +50,7 @@ func TestContextIgnoresEmptyKeysAndKeepsEmptyValues(t *testing.T) {
 	if region, ok := mtel.Get(ctx, "region"); !ok || region != "" {
 		t.Fatal("empty value was lost")
 	}
-	record := mtel.Record{Name: "file.uploaded"}
-	record.AddContext("", "ignored")
-	record.AddContext("project_id", "")
-	if !maps.Equal(record.Context, map[string]string{"project_id": ""}) {
-		t.Fatal(record.Context)
-	}
-	record.Context[""] = "original"
+	record := mtel.Record{Name: "file.uploaded", Context: map[string]string{"": "original", "project_id": ""}}
 	var got map[string]string
 	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		got = maps.Clone(r.Context)

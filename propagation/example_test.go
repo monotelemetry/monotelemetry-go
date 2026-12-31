@@ -30,8 +30,9 @@ func ExamplePropagator_ExtractTrace() {
 	p := propagation.Propagator{}
 	parents := []string{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
 	ctx := p.ExtractTrace(context.Background(), parents, nil)
-	fmt.Println(propagation.TraceID(ctx))
-	// Output: 4bf92f3577b34da6a3ce929d0e0e4736
+	parent, _ := p.InjectTrace(ctx)
+	fmt.Println(parent == parents[0])
+	// Output: true
 }
 
 func ExamplePropagator_InjectTrace() {
@@ -41,9 +42,4 @@ func ExamplePropagator_InjectTrace() {
 	parent, state := p.InjectTrace(ctx)
 	fmt.Println(parent != "", state == "")
 	// Output: true true
-}
-
-func ExampleTraceID() {
-	fmt.Println(propagation.TraceID(context.Background()) == "")
-	// Output: true
 }

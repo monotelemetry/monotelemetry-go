@@ -71,12 +71,3 @@ func (p Propagator) InjectTrace(ctx context.Context) (parent, state string) {
 	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
 	return remote.parent, remote.state
 }
-
-// TraceID returns the forwarded trace ID or an empty string if no valid traceparent was received.
-func TraceID(ctx context.Context) string {
-	remote, _ := ctx.Value(remoteTraceKey{}).(remoteTrace)
-	if remote.parent == "" {
-		return ""
-	}
-	return remote.parent[3:35]
-}

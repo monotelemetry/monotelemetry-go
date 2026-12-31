@@ -12,13 +12,6 @@ import (
 	"go.monotelemetry.io/mtel/propagation"
 )
 
-func ExampleRecord_AddContext() {
-	r := mtel.Record{Context: map[string]string{"file_id": "F42"}}
-	r.AddContext("file_id", "F99")
-	fmt.Println(r.Context["file_id"])
-	// Output: F42
-}
-
 func ExampleInit() {
 	if err := mtel.Init("uploads", mtel.TerminalSink{}); err != nil {
 		log.Fatal(err)

@@ -32,17 +32,6 @@ type Record struct {
 	Context map[string]string `json:"context"`
 }
 
-// AddContext fills a missing, non-empty key without changing the original context map.
-func (r *Record) AddContext(key, value string) {
-	if _, exists := r.Context[key]; key == "" || exists {
-		return
-	}
-	fields := make(map[string]string, len(r.Context)+1)
-	maps.Copy(fields, r.Context)
-	fields[key] = value
-	r.Context = fields
-}
-
 // Emitter combines source defaults with a destination. Use New for an independent emitter.
 type Emitter struct {
 	source Fields
