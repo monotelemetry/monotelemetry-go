@@ -134,8 +134,12 @@ func TestFilteredDestinations(t *testing.T) {
 	if calls != 6 || writes != 3 {
 		t.Fatalf("evaluated %d, delivered %d", calls, writes)
 	}
-	app.Flush(t.Context())
-	app.Shutdown(t.Context())
+	if err := app.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if dst.flushes != 1 || dst.stops != 1 || failed.flushes != 1 || failed.stops != 1 {
 		t.Fatal("expected one flush and shutdown per destination")
 	}
@@ -158,7 +162,7 @@ func TestSinkPanicsReachCaller(t *testing.T) {
 		"event":    func() { mtel.New(nil, byEvent).Event(ctx, "test", nil) },
 		"emit":     func() { app.Event(ctx, "test", nil) },
 		"flush":    func() { app.Flush(ctx) },
-		"shutdown": func() { app.Shutdown(ctx) },
+		"shutdown": func() { mtel.New(nil, mtel.MultiSink(sink)).Shutdown(ctx) },
 	} {
 		t.Run(want, func(t *testing.T) {
 			defer func() {

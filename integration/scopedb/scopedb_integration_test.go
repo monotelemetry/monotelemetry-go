@@ -18,6 +18,7 @@ import (
 
 	driver "github.com/scopedb/goscopedb"
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/opentelemetry"
 	"go.monotelemetry.io/mtel/scopedb"
@@ -36,7 +37,7 @@ func (tr *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) *scopedb.Sink {
+func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) batch.Sink {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/catalog/databases/analytics/schemas/app/tables/events/ingest" ||
@@ -274,10 +275,16 @@ func TestSlowAppend(t *testing.T) {
 	producers.Wait()
 	wait, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	e.Flush(wait)
-	e.Shutdown(wait)
+	if err := e.Flush(wait); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("flush returned %v", err)
+	}
+	if err := e.Shutdown(wait); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown returned %v", err)
+	}
 	unblock()
-	e.Shutdown(ctx)
+	if err := e.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if delivered.Load() != 8193 {
 		t.Fatalf("got %d rows", delivered.Load())
 	}

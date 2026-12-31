@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/scopedb"
 )
 
@@ -18,7 +19,7 @@ func TestLargeEventUsesItsOwnBatchWithinBufferLimit(t *testing.T) {
 		}
 		batches = append(batches, len(data))
 		return 1, nil
-	}, scopedb.QueueConfig{MaxBufferedBytes: 6 << 20})
+	}, batch.QueueConfig{MaxBufferedBytes: 6 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}

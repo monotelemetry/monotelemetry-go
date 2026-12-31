@@ -5,6 +5,7 @@ import (
 	"database/sql"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/duckdb"
 )
 
@@ -24,7 +25,7 @@ func ExampleNew() {
 
 func ExampleNewWithQueue() {
 	record := func(db *sql.DB) error {
-		sink, err := duckdb.NewWithQueue(db, "events", duckdb.QueueConfig{MaxQueueSize: 1024})
+		sink, err := duckdb.NewWithQueue(db, "events", batch.QueueConfig{MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

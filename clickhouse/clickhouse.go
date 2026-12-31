@@ -8,14 +8,9 @@ import (
 	"io"
 	"strings"
 
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
-
-// Sink queues events for ClickHouse. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
-type Sink = dbsink.Sink
-
-// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
-type QueueConfig = dbsink.QueueConfig
 
 // Client accepts bulk inserts in the format requested by the sink.
 type Client interface {
@@ -24,12 +19,12 @@ type Client interface {
 }
 
 // New creates a sink from a ClickHouse client and a table or database.table name.
-func New(conn Client, table string) (*Sink, error) {
-	return NewWithQueue(conn, table, QueueConfig{})
+func New(conn Client, table string) (batch.Sink, error) {
+	return NewWithQueue(conn, table, batch.QueueConfig{})
 }
 
 // NewWithQueue creates a sink from a ClickHouse client and a table or database.table name with explicit buffering limits.
-func NewWithQueue(conn Client, table string, config QueueConfig) (*Sink, error) {
+func NewWithQueue(conn Client, table string, config batch.QueueConfig) (batch.Sink, error) {
 	if conn == nil {
 		return nil, errors.New("clickhouse: missing database connection")
 	}
@@ -46,7 +41,7 @@ SETTINGS async_insert = 0,
     input_format_try_infer_datetimes = 0,
     input_format_json_try_infer_numbers_from_strings = 0,
     input_format_json_read_bools_as_numbers = 0`
-	return dbsink.New("ClickHouse", config, func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New("ClickHouse", config, nil, func(ctx context.Context, rows dbsink.Batch) error {
 		return conn.InsertFormat(ctx, "JSONEachRow", query, bytes.NewReader(rows.NDJSON()))
 	})
 }

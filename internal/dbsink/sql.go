@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"go.monotelemetry.io/mtel/batch"
 )
 
 var identifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
@@ -22,8 +24,8 @@ func ValidTable(table string, parts int) bool {
 	return true
 }
 
-func Insert(backend string, config QueueConfig, conn *sql.DB, query string, validate func([]byte) string, args ...any) (*Sink, error) {
-	s, err := New(backend, config, func(ctx context.Context, rows Batch) error {
+func Insert(backend string, config batch.QueueConfig, conn *sql.DB, query string, validate func([]byte) string, args ...any) (batch.Sink, error) {
+	return New(backend, config, validate, func(ctx context.Context, rows Batch) error {
 		data := "[" + string(bytes.Join(rows, []byte(","))) + "]"
 		params := append(args, data)
 		result, err := conn.ExecContext(ctx, query, params...)
@@ -51,9 +53,4 @@ func Insert(backend string, config QueueConfig, conn *sql.DB, query string, vali
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	s.validate = validate
-	return s, nil
 }

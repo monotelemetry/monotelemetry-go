@@ -6,22 +6,17 @@ import (
 	"errors"
 	"strings"
 
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
-// Sink queues events for DuckDB. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
-type Sink = dbsink.Sink
-
-// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
-type QueueConfig = dbsink.QueueConfig
-
 // New creates a sink from an open database and a table name.
-func New(conn *sql.DB, table string) (*Sink, error) {
-	return NewWithQueue(conn, table, QueueConfig{})
+func New(conn *sql.DB, table string) (batch.Sink, error) {
+	return NewWithQueue(conn, table, batch.QueueConfig{})
 }
 
 // NewWithQueue creates a sink from an open database and a table name with explicit buffering limits.
-func NewWithQueue(conn *sql.DB, table string, config QueueConfig) (*Sink, error) {
+func NewWithQueue(conn *sql.DB, table string, config batch.QueueConfig) (batch.Sink, error) {
 	if conn == nil {
 		return nil, errors.New("duckdb: missing database connection")
 	}

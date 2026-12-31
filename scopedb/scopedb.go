@@ -9,26 +9,21 @@ import (
 	"regexp"
 	"strings"
 
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
-// Sink queues events for ScopeDB. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
-type Sink = dbsink.Sink
-
-// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
-type QueueConfig = dbsink.QueueConfig
-
 // New creates a sink from a table append function that accepts newline-delimited JSON.
-func New[T any](appendNDJSON func(context.Context, []byte) (T, error)) (*Sink, error) {
-	return NewWithQueue(appendNDJSON, QueueConfig{})
+func New[T any](appendNDJSON func(context.Context, []byte) (T, error)) (batch.Sink, error) {
+	return NewWithQueue(appendNDJSON, batch.QueueConfig{})
 }
 
 // NewWithQueue creates a sink from a table append function that accepts newline-delimited JSON with explicit buffering limits.
-func NewWithQueue[T any](appendNDJSON func(context.Context, []byte) (T, error), config QueueConfig) (*Sink, error) {
+func NewWithQueue[T any](appendNDJSON func(context.Context, []byte) (T, error), config batch.QueueConfig) (batch.Sink, error) {
 	if appendNDJSON == nil {
 		return nil, errors.New("scopedb: missing table append method")
 	}
-	return dbsink.New("ScopeDB", config, func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New("ScopeDB", config, nil, func(ctx context.Context, rows dbsink.Batch) error {
 		for i, row := range rows {
 			if !largeNumber.Match(row) {
 				continue

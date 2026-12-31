@@ -87,7 +87,7 @@ Pass a sink to `mtel.Init` once at startup. `mtel.TerminalSink` writes a summary
 
 To store events, [create the table and choose a database sink](https://monotelemetry.io/docs/sdk/go#database-sinks).
 
-For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Delivery failures go to standard error.
+For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Both calls return context cancellation or timeout errors. Delivery failures go to standard error.
 
 Use `mtel.New` for an independent emitter. `mtel.WithEmitter(ctx, app)` selects it for downstream calls and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/go#custom-emitters-and-routing) for filtering and sending events to multiple destinations.
 
