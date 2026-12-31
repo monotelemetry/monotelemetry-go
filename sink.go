@@ -11,8 +11,13 @@ import (
 )
 
 // Sink receives records from an emitter. An optional Enabled(string) bool checks names
-// before building records. Flush and Shutdown may accept context.Context and return
-// either nothing or an error. The emitter reports delivery errors to standard error.
+// before building records. Optional Flush and Shutdown methods take context.Context
+// and return either nothing or an error. The emitter reports delivery errors to standard error.
+//
+// Use MapSink or a filter to customize an existing destination. Each emitter calls
+// Shutdown on its custom sinks, even when another emitter uses the same instance.
+// For a shared custom writer, implement Flush and let the caller close the writer
+// after all emitters stop. Built-in database sinks track their emitters automatically.
 type Sink interface {
 	// Emit delivers one record. Treat the fields as read-only and copy any data retained after the call.
 	Emit(context.Context, Record)

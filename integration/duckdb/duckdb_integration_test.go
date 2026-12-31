@@ -27,7 +27,7 @@ func TestDuckDBBatch(t *testing.T) {
 	defer sink.Shutdown(ctx)
 	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink)
 	emitter.Event(ctx, "comment.posted", nil)
-	sink.Flush(ctx)
+	emitter.Flush(ctx)
 	schema, err := os.ReadFile("../../duckdb/schema.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -36,14 +36,6 @@ func TestDuckDBBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other := mtel.New(nil, mtel.MultiSink(mtel.TraceIDSink(sink), mtel.FilterByName(sink, func(string) bool { return false })))
-	other.Event(ctx, "writer.started", nil)
-	var group sync.WaitGroup
-	for range 4 {
-		group.Go(func() { other.Shutdown(ctx) })
-	}
-	group.Wait()
-	other.Event(ctx, "writer.closed", nil)
 	at := time.Date(2026, 5, 14, 17, 12, 8, 123456789, time.FixedZone("UTC+8", 8*60*60))
 	stats := []any{uint64(math.MaxUint64), true, nil, mtel.Fields{"text": "O'Brien 的评论"}}
 	for i, mentions := range []int{2, 1} {
@@ -53,7 +45,7 @@ func TestDuckDBBatch(t *testing.T) {
 			Body: mtel.Fields{"mentions": mentions, "stats": stats},
 		})
 	}
-	sink.Flush(ctx)
+	emitter.Flush(ctx)
 	var first time.Time
 	var stored string
 	err = db.QueryRowContext(ctx, `SELECT time, to_json(body.stats)::VARCHAR
@@ -67,12 +59,6 @@ ORDER BY time LIMIT 1`).Scan(&first, &stored)
 		t.Fatal(first, stored)
 	}
 	emitter.Shutdown(ctx)
-	sink.Emit(ctx, mtel.Record{Name: "writer.closed"})
-	sink.Flush(ctx)
-	var rows int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM events").Scan(&rows); err != nil || rows != 3 {
-		t.Fatal(rows, err)
-	}
 	var minute time.Time
 	var comments, mentions int
 	err = db.QueryRowContext(ctx, `SELECT date_trunc('minute', time) AS minute,
@@ -85,5 +71,72 @@ GROUP BY minute`).Scan(&minute, &comments, &mentions)
 	}
 	if !minute.Equal(at.Truncate(time.Minute)) || comments != 2 || mentions != 3 {
 		t.Fatal(minute, comments, mentions)
+	}
+}
+
+func TestSharedDuckDBSink(t *testing.T) {
+	schema, err := os.ReadFile("../../duckdb/schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, order := range []string{"direct first", "wrapped first"} {
+		t.Run(order, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := sql.Open("duckdb", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.ExecContext(ctx, string(schema)); err != nil {
+				t.Fatal(err)
+			}
+			sink, err := duckdb.New(db, "events")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sink.Shutdown(ctx)
+			app := mtel.New(nil, sink)
+			worker := mtel.New(nil, mtel.MultiSink(
+				mtel.TraceIDSink(sink),
+				mtel.FilterByName(sink, func(string) bool { return false }),
+			))
+			first, last := app, worker
+			if order == "wrapped first" {
+				first, last = worker, app
+			}
+
+			checkEvents := func(want string) {
+				t.Helper()
+				var names string
+				err := db.QueryRowContext(ctx, "SELECT string_agg(name, ',' ORDER BY name) FROM events").Scan(&names)
+				if err != nil || names != want {
+					t.Fatalf("events = %q, want %q, err = %v", names, want, err)
+				}
+			}
+			worker.Event(ctx, "file.indexed", nil)
+			if err := worker.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checkEvents("file.indexed")
+
+			first.Event(ctx, "file.saved", nil)
+			var group sync.WaitGroup
+			for range 4 {
+				group.Go(func() { first.Shutdown(ctx) })
+			}
+			group.Wait()
+			checkEvents("file.indexed,file.saved")
+
+			first.Event(ctx, "writer.closed", nil)
+			last.Event(ctx, "file.updated", nil)
+			if err := last.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checkEvents("file.indexed,file.saved,file.updated")
+
+			sink.Emit(ctx, mtel.Record{Name: "writer.closed"})
+			sink.Flush(ctx)
+			checkEvents("file.indexed,file.saved,file.updated")
+		})
 	}
 }
