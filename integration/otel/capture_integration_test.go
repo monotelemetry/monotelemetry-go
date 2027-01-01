@@ -205,7 +205,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		case 1:
 			payload := values(body["payload"].GetKvlistValue().GetValues())
 			checkCapturedLog(t, entry, 13, "WARN", "lookup")
-			if body["cache"].GetStringValue() != "local" || payload["count"].GetIntValue() != 2 || payload["err"] != nil || attrs["exception.message"].GetStringValue() != "missing" {
+			if body["cache"].GetStringValue() != "local" || payload["count"].GetIntValue() != 2 || payload["err"].GetStringValue() != "missing" || attrs["exception.message"] != nil || attrs["source.error_path"] != nil {
 				t.Fatal(entry)
 			}
 		case 2:
@@ -409,7 +409,7 @@ func TestCapturedLogSurvivesJSON(t *testing.T) {
 		}
 		saved = data
 	}))
-	slog.New(mtelslog.New(app)).Warn("retry", "level", false, "log.level", 0, "msg", "client", "cause", io.EOF)
+	slog.New(mtelslog.New(app)).Warn("retry", "level", false, "log.level", 0, "msg", "client", "error", io.EOF, "cause", context.DeadlineExceeded)
 	var replay mtel.Record
 	if err := json.Unmarshal(saved, &replay); err != nil {
 		t.Fatal(err)
@@ -418,8 +418,14 @@ func TestCapturedLogSurvivesJSON(t *testing.T) {
 	row := (<-records).ScopeLogs[0].LogRecords[0]
 	attrs := values(row.Attributes)
 	body := groupFields(attrs, "body")
-	if _, ok := replay.Source["instrumentation"]; ok || len(replay.Body) != 5 {
+	if _, ok := replay.Source["error_path"]; ok {
 		t.Fatal(replay)
+	}
+	if _, ok := replay.Source["instrumentation"]; ok || len(replay.Body) != 6 {
+		t.Fatal(replay)
+	}
+	if attrs["exception.type"].GetStringValue() != "*errors.errorString" || body["cause"].GetStringValue() != context.DeadlineExceeded.Error() {
+		t.Fatal(row)
 	}
 	if row.SeverityText != "" || row.SeverityNumber != 0 || row.Body.GetStringValue() != "client" || attrs["exception.message"].GetStringValue() != "EOF" {
 		t.Fatal(row)
@@ -437,7 +443,7 @@ func TestCapturedLogSurvivesJSON(t *testing.T) {
 
 }
 
-func TestErrorProvenanceToCollector(t *testing.T) {
+func TestErrorFieldsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	processor := sdklog.NewBatchProcessor(httpExporter(t, endpoint))
 	batch := opentelemetry.NewSinkFromProcessor(processor)
@@ -483,7 +489,8 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 		}
 		switch i {
 		case 0:
-			if attrs["exception.message"].GetStringValue() != "filtered" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || body["error_type"] != nil || body["payload"] != nil {
+			payload := values(body["payload"].GetKvlistValue().GetValues())
+			if payload["cause"].GetStringValue() != "filtered" || body["error_type"].GetStringValue() != "*errors.errorString" || attrs["exception.message"] != nil || attrs["exception.type"] != nil {
 				t.Fatal(entry)
 			}
 		case 1:
@@ -782,17 +789,17 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 			}
 		}
 		if r.Body["remove"] == true {
-			delete(r.Body, "cause")
+			delete(r.Body, "error")
 		}
 		sink.Emit(ctx, r)
 	}))
 	logger := slog.New(mtelslog.New(emitter))
 	for _, msg := range []string{"keep", "remove"} {
-		logger.ErrorContext(t.Context(), msg, "remove", msg == "remove", "cause", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
+		logger.ErrorContext(t.Context(), msg, "remove", msg == "remove", "error", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
 	}
-	input := mtel.Fields{"cause": io.EOF, "error_type": "business", "exception_type": "custom"}
+	input := mtel.Fields{"error": io.EOF, "error_type": "business", "exception_type": "custom"}
 	emitter.Event(t.Context(), "document.read", input)
-	if len(records) != 3 || input["cause"] != io.EOF {
+	if len(records) != 3 || input["error"] != io.EOF {
 		t.Fatal(len(records), input)
 	}
 	for i := range 3 {
@@ -807,7 +814,7 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 				t.Fatal(row)
 			}
 		}
-		if i == 0 {
+		if i != 1 {
 			if attrs["exception.type"].GetStringValue() != "business" || attrs["exception.message"].GetStringValue() != "EOF" || body["error_type"] != nil {
 				t.Fatal(row)
 			}
@@ -816,7 +823,7 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 		} else if attrs["exception.type"] != nil || attrs["exception.message"] != nil {
 			t.Fatal(row)
 		}
-		if i == 2 && (body["cause"].GetStringValue() != "EOF" || row.SeverityNumber != 0) {
+		if i == 2 && (body["error"] != nil || row.SeverityNumber != 0) {
 			t.Fatal(row)
 		}
 	}
@@ -839,10 +846,10 @@ func TestZapConflictingKeysToCollector(t *testing.T) {
 	attrs := values(record.Attributes)
 	body := groupFields(attrs, "body")
 
-	if scope.Scope.Name != "field" || attrs["exception.message"].GetStringValue() != "EOF" || attrs["exception.stacktrace"].GetStringValue() != "app" {
+	if scope.Scope.Name != "field" || attrs["exception.message"] != nil || attrs["exception.stacktrace"] != nil {
 		t.Fatal(scope)
 	}
-	if len(body) != 1 || body["extra"].GetStringValue() != "original" {
+	if body["stacktrace"].GetStringValue() != "app" || body["extra"].GetStringValue() != "original" {
 		t.Fatal(record)
 	}
 }

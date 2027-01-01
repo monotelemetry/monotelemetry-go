@@ -45,12 +45,18 @@ type Fields struct {
 	errorType  string
 }
 
+func (f Fields) primaryError() bool {
+	return len(f.errorPath) == 1 && f.errorPath[0] == "error"
+}
+
 func (f *Fields) Field(path []string, key string, err error) bool {
 	if err != nil {
 		v := reflect.ValueOf(err)
 		if v.Kind() != reflect.Pointer || !v.IsNil() {
-			f.errorType = v.Type().String()
-			f.errorPath = append(slices.Clip(path), key)
+			if !f.primaryError() || len(path) == 0 && key == "error" {
+				f.errorType = v.Type().String()
+				f.errorPath = append(slices.Clip(path), key)
+			}
 			return true
 		}
 	}
@@ -86,7 +92,7 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	}
 	set(slog.LevelKey, level)
 	set(slog.MessageKey, message)
-	if f.errorType != "" {
+	if _, exists := body["error"]; f.errorType != "" && (!exists || f.primaryError()) {
 		set("error_type", f.errorType)
 	}
 	if f.Logger != "" {
@@ -98,12 +104,6 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	source, function := bridge.Caller(pc)
 	if function != "" {
 		source["function"] = function
-	}
-	if len(f.errorPath) > 0 {
-		if source == nil {
-			source = make(map[string]any)
-		}
-		source["error_path"] = f.errorPath
 	}
 	ctx = context.WithValue(ctx, bridge.Generated{}, true)
 	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})

@@ -163,26 +163,6 @@ func resourceFields(local map[string]any, detected map[string]any) map[string]an
 	return res
 }
 
-func takeError(fields map[string]any, path []any) (string, bool) {
-	key, ok := path[0].(string)
-	if !ok {
-		return "", false
-	}
-	if len(path) == 1 {
-		message, ok := fields[key].(string)
-		if ok {
-			delete(fields, key)
-		}
-		return message, ok
-	}
-	nested, _ := fields[key].(map[string]any)
-	message, ok := takeError(nested, path[1:])
-	if ok && len(nested) == 0 {
-		delete(fields, key)
-	}
-	return message, ok
-}
-
 func spanSummary(r mtel.Record) bool {
 	_, hasSpanName := r.Body["span_name"].(string)
 	_, hasKind := r.Body["kind"].(string)
@@ -273,16 +253,13 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		return value, ok
 	}
 	message, hasMessage := body[slog.MessageKey].(string)
-	if parts, ok := local["error_path"].([]any); ok && len(parts) > 0 {
-		delete(local, "error_path")
-		if msg, ok := takeError(body, parts); ok {
-			attrs["exception.message"] = msg
-			if kind, ok := take("error_type"); ok {
-				attrs["exception.type"] = kind
-			}
-			if stack, ok := take("stacktrace"); ok {
-				attrs["exception.stacktrace"] = stack
-			}
+	if msg, ok := take("error"); ok {
+		attrs["exception.message"] = msg
+		if kind, ok := take("error_type"); ok {
+			attrs["exception.type"] = kind
+		}
+		if stack, ok := take("stacktrace"); ok {
+			attrs["exception.stacktrace"] = stack
 		}
 	}
 	level, _ := body[slog.LevelKey].(string)
