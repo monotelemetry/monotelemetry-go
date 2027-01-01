@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/propagation"
 )
 
 func ExampleInit() {
@@ -113,14 +112,6 @@ func ExampleMultiSink() {
 	// Output:
 	// file.uploaded
 	// 4096
-}
-
-func ExampleTraceIDSink() {
-	parents := []string{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
-	ctx := propagation.ExtractTrace(context.Background(), parents, nil)
-	sink := mtel.SinkFunc(func(_ context.Context, r mtel.Record) { fmt.Println(r.Context["trace_id"]) })
-	mtel.New(nil, mtel.TraceIDSink(sink)).Event(ctx, "file.uploaded", nil)
-	// Output: 4bf92f3577b34da6a3ce929d0e0e4736
 }
 
 func ExampleMapSink() {

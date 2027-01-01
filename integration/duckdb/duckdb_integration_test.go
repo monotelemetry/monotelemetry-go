@@ -11,6 +11,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/duckdb"
+	"go.monotelemetry.io/mtel/tracecontext"
 )
 
 func TestDuckDBBatch(t *testing.T) {
@@ -97,7 +98,7 @@ func TestSharedDuckDBSink(t *testing.T) {
 			defer sink.Shutdown(ctx)
 			app := mtel.New(nil, sink)
 			worker := mtel.New(nil, mtel.MultiSink(
-				mtel.TraceIDSink(sink),
+				tracecontext.TraceIDSink(sink),
 				mtel.FilterByName(sink, func(string) bool { return false }),
 			))
 			first, last := app, worker

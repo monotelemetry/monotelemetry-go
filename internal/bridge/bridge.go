@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"context"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -10,18 +9,8 @@ import (
 )
 
 type Suppress struct{}
-type FieldsKey struct{}
+
 type Generated struct{}
-
-type Bindings struct {
-	Values   map[string]string
-	Metadata map[string]string
-}
-
-func Fields(ctx context.Context) Bindings {
-	b, _ := ctx.Value(FieldsKey{}).(Bindings)
-	return b
-}
 
 func Caller(pc uintptr) (map[string]any, string) {
 	if pc == 0 {

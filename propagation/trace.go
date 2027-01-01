@@ -57,7 +57,7 @@ func parseTrace(parents, states []string) remoteTrace {
 	return incoming
 }
 
-// ExtractTrace reads traceparent and tracestate into ctx for forwarding, separate from event fields.
+// ExtractTrace reads traceparent and tracestate into ctx for forwarding. A missing or invalid parent clears inherited trace state. Invalid vendor state is discarded independently.
 func ExtractTrace(ctx context.Context, parents, states []string) context.Context {
 	incoming := parseTrace(parents, states)
 	if incoming.parent == "" && ctx.Value(remoteTraceKey{}) == nil {

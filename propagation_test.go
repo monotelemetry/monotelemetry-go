@@ -14,6 +14,7 @@ import (
 	"go.monotelemetry.io/mtel/mtelhttp"
 	"go.monotelemetry.io/mtel/opentelemetry"
 	"go.monotelemetry.io/mtel/propagation"
+	"go.monotelemetry.io/mtel/tracecontext"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 )
@@ -43,7 +44,7 @@ func TestTraceRelay(t *testing.T) {
 		var plain, output mtel.Record
 		emitter := mtel.New(nil, mtel.MultiSink(
 			mtel.SinkFunc(func(_ context.Context, r mtel.Record) { plain = r }),
-			mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { output = r })),
+			tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { output = r })),
 		))
 		emitter.Event(ctx, "comment.posted", nil)
 		if !reflect.DeepEqual(plain.Context, map[string]string{"post_id": "P42", "user_id": "U7"}) {
@@ -176,8 +177,8 @@ func TestTraceIDSinkOrder(t *testing.T) {
 	both := trace.ContextWithSpanContext(ctx, span)
 	var a, b, plain mtel.Record
 	app := mtel.New(nil, mtel.MultiSink(
-		mtel.TraceIDSink(opentelemetry.SpanContextSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { a = r }))),
-		opentelemetry.SpanContextSink(mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { b = r }))),
+		tracecontext.TraceIDSink(opentelemetry.SpanContextSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { a = r }))),
+		opentelemetry.SpanContextSink(tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) { b = r }))),
 		mtel.SinkFunc(func(_ context.Context, r mtel.Record) { plain = r }),
 	))
 	app.Event(both, "job.started", nil)
@@ -363,5 +364,32 @@ func TestBaggagePropertyValidationAndBudget(t *testing.T) {
 	}
 	if got := propagation.Inject(propagation.Extract(t.Context(), []string{raw + "x"}), nil); got != "" {
 		t.Fatal("accepted oversized baggage")
+	}
+}
+
+func TestProtocolsCanBeDisabledIndependently(t *testing.T) {
+	req := httptest.NewRequest("GET", "/internal", nil)
+	req.Header.Set("Baggage", "file_id=F42")
+	req.Header.Set("Traceparent", parent)
+	mtelhttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, _ := mtel.Get(r.Context(), "file_id"); id != "F42" {
+			t.Fatal(id)
+		}
+		if p, _ := propagation.InjectTrace(r.Context()); p != "" {
+			t.Fatal(p)
+		}
+	}), propagation.WithoutTraceContext).ServeHTTP(httptest.NewRecorder(), req)
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("baggage", "file_id=F42", "traceparent", parent))
+	ctx = mtelgrpc.NewServerHandler(propagation.WithoutBaggage).TagRPC(ctx, nil)
+	if _, ok := mtel.Get(ctx, "file_id"); ok {
+		t.Fatal("unexpected baggage")
+	}
+	if p, _ := propagation.InjectTrace(ctx); p != parent {
+		t.Fatal(p)
+	}
+	ctx = mtelgrpc.NewClientHandler(propagation.WithoutTraceContext).TagRPC(ctx, nil)
+	md, _ := metadata.FromOutgoingContext(ctx)
+	if len(md.Get("traceparent")) != 0 {
+		t.Fatal(md)
 	}
 }

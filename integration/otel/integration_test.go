@@ -21,6 +21,7 @@ import (
 	"go.monotelemetry.io/mtel/mtelgrpc"
 	"go.monotelemetry.io/mtel/mtelhttp"
 	"go.monotelemetry.io/mtel/opentelemetry"
+	"go.monotelemetry.io/mtel/tracecontext"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
@@ -431,7 +432,7 @@ func TestSharedGRPCConnectionKeepsEachRequestContext(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	records := make(chan mtel.Record, 4)
-	app := mtel.New(nil, mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+	app := mtel.New(nil, tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		records <- r
 	})))
 	started := make(chan struct{})

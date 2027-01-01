@@ -10,8 +10,18 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"go.monotelemetry.io/mtel/internal/bridge"
+	"go.monotelemetry.io/mtel/internal/baggage"
 	"golang.org/x/text/encoding/unicode"
+)
+
+// Option disables one protocol in a transport. By default both are enabled.
+type Option uint8
+
+const (
+	// WithoutBaggage skips receiving and injecting Baggage.
+	WithoutBaggage Option = iota + 1
+	// WithoutTraceContext leaves trace headers to another tracer.
+	WithoutTraceContext
 )
 
 const (
@@ -56,9 +66,9 @@ func properties(raw string) (string, bool) {
 	return result.String(), true
 }
 
-// Inject merges shared fields into outgoing Baggage, keeping existing members and their properties.
+// Inject merges shared fields into outgoing Baggage, keeping existing members and their properties. An empty result leaves outgoing headers untouched, including when a merge exceeds the wire limits.
 func Inject(ctx context.Context, existing []string) string {
-	current := bridge.Fields(ctx)
+	current := baggage.Fields(ctx)
 	values := current.Values
 	n := 0
 	seen := map[string]bool{}
@@ -118,8 +128,8 @@ func Extract(ctx context.Context, headers []string) context.Context {
 		return ctx
 	}
 	size, n := 0, 0
-	local := bridge.Fields(ctx)
-	var incoming bridge.Bindings
+	local := baggage.Fields(ctx)
+	var incoming baggage.Bindings
 	for _, line := range headers {
 		size += len(line) + 1
 		if size > maxBytes+1 {
@@ -179,5 +189,5 @@ func Extract(ctx context.Context, headers []string) context.Context {
 	if incoming.Values == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, bridge.FieldsKey{}, incoming)
+	return context.WithValue(ctx, baggage.Key{}, incoming)
 }

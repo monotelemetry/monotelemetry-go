@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"go.monotelemetry.io/mtel/internal/bridge"
-	"go.monotelemetry.io/mtel/propagation"
 )
 
 // Sink receives records from an emitter. An optional Enabled(string) bool checks names
@@ -146,25 +145,6 @@ func cloneValue(v reflect.Value, copies map[containerID]reflect.Value) reflect.V
 	default:
 		return v
 	}
-}
-
-// TraceIDSink adds the forwarded W3C trace ID when both trace_id and span_id are absent from the record context.
-func TraceIDSink(next Sink) Sink {
-	return MapSink(next, func(ctx context.Context, r Record) Record {
-		_, hasTrace := r.Context["trace_id"]
-		_, hasSpan := r.Context["span_id"]
-		if hasTrace || hasSpan {
-			return r
-		}
-		parent, _ := propagation.InjectTrace(ctx)
-		if parent != "" {
-			fields := make(map[string]string, len(r.Context)+1)
-			maps.Copy(fields, r.Context)
-			fields["trace_id"] = parent[3:35]
-			r.Context = fields
-		}
-		return r
-	})
 }
 
 type mapSink struct {

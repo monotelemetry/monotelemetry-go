@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/internal/baggage"
 	"go.monotelemetry.io/mtel/internal/bridge"
 	"go.monotelemetry.io/mtel/internal/otelcontext"
 	"go.opentelemetry.io/otel/attribute"
@@ -46,7 +47,7 @@ func (p *processor) OnStart(parent context.Context, s sdktrace.ReadWriteSpan) {
 	sc := s.SpanContext()
 	ctx := trace.ContextWithSpanContext(context.Background(), sc)
 	ctx = mtel.WithEmitter(ctx, emitter)
-	ctx = context.WithValue(ctx, bridge.FieldsKey{}, parent.Value(bridge.FieldsKey{}))
+	ctx = context.WithValue(ctx, baggage.Key{}, parent.Value(baggage.Key{}))
 	p.active.Store(spanKey{sc.TraceID(), sc.SpanID()}, ctx)
 }
 
@@ -58,7 +59,7 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 	ctx := stored.(context.Context)
 	emitter := mtel.EmitterFromContext(ctx)
-	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, sc)
+	fields := otelcontext.WithIDs(baggage.Fields(ctx).Values, sc)
 	body := spanFields(s)
 	if d := s.EndTime().Sub(s.StartTime()); d >= 0 {
 		body["duration_s"] = d.Seconds()

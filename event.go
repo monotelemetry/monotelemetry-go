@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.monotelemetry.io/mtel/internal/baggage"
 	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
@@ -109,7 +110,7 @@ func With(ctx context.Context, key, value string) context.Context {
 	if key == "" {
 		return ctx
 	}
-	b := bridge.Fields(ctx)
+	b := baggage.Fields(ctx)
 	b.Values = maps.Clone(b.Values)
 	if b.Values == nil {
 		b.Values = make(map[string]string, 1)
@@ -119,12 +120,12 @@ func With(ctx context.Context, key, value string) context.Context {
 		b.Metadata = maps.Clone(b.Metadata)
 		delete(b.Metadata, key)
 	}
-	return context.WithValue(ctx, bridge.FieldsKey{}, b)
+	return context.WithValue(ctx, baggage.Key{}, b)
 }
 
 // Get looks up a shared field. The boolean distinguishes an empty value from an absent key.
 func Get(ctx context.Context, key string) (string, bool) {
-	v, ok := bridge.Fields(ctx).Values[key]
+	v, ok := baggage.Fields(ctx).Values[key]
 	return v, ok
 }
 
@@ -195,7 +196,7 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	maps.Copy(source, defaults)
 	maps.Copy(source, explicit)
 	r.Source = source
-	meta := bridge.Fields(ctx).Values
+	meta := baggage.Fields(ctx).Values
 	inherited := make(map[string]string, len(meta)+len(r.Context))
 	maps.Copy(inherited, meta)
 	for key, value := range r.Context {
