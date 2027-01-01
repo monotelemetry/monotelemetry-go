@@ -241,6 +241,8 @@ func TestGRPCCollector(t *testing.T) {
 	spanID := trace.SpanID{3, 7: 4}
 	const flags = 0x81
 	const localID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	recordedTrace, _ := trace.TraceIDFromHex(localID)
+	recordedSpan, _ := trace.SpanIDFromHex("bbbbbbbbbbbbbbbb")
 	var received atomic.Int32
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -264,16 +266,14 @@ func TestGRPCCollector(t *testing.T) {
 				for _, entry := range scope.LogRecords {
 					attrs := values(entry.Attributes)
 					ctx := groupFields(attrs, "context")
-					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
+					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"] != nil || ctx["span_id"] != nil || ctx["trace_flags"].GetStringValue() != "01" {
 						t.Error(entry)
 					}
-					if entry.EventName == "cart.item_added" {
-						body := groupFields(attrs, "body")
-						if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
-							t.Error(entry)
-						}
-					} else if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
-						t.Error("linked event without a valid span", entry)
+					if entry.EventName == "cart.item_added" && groupFields(attrs, "body")["quantity"].GetIntValue() != 2 {
+						t.Error(entry)
+					}
+					if !bytes.Equal(entry.TraceId, recordedTrace[:]) || !bytes.Equal(entry.SpanId, recordedSpan[:]) || entry.Flags != 0 {
+						t.Error(entry)
 					}
 					if entry.EventName == "unsupported.event" {
 						ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}

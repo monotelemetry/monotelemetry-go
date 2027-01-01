@@ -169,12 +169,32 @@ func spanSummary(r mtel.Record) bool {
 	return r.Name == "span" && hasSpanName && hasKind
 }
 
-func spanEvent(r mtel.Record) bool {
-	switch r.Source["trace_flags"].(type) {
-	case int, int64, uint8, float64, json.Number:
-		return true
+func eventSpan(active trace.SpanContext, fields map[string]string, body map[string]any, summary bool) trace.SpanContext {
+	traceID, hasTrace := fields["trace_id"]
+	spanID, hasSpan := fields["span_id"]
+	if !hasTrace && !hasSpan && !summary {
+		return active
 	}
-	return false
+	tid, err := trace.TraceIDFromHex(traceID)
+	if err != nil {
+		return trace.SpanContext{}
+	}
+	sid, err := trace.SpanIDFromHex(spanID)
+	if err != nil {
+		return trace.SpanContext{}
+	}
+	var flags trace.TraceFlags
+	if summary {
+		raw, err := json.Marshal(body["trace_flags"])
+		n, parseErr := strconv.ParseUint(string(raw), 10, 8)
+		if err == nil && parseErr == nil {
+			flags = trace.TraceFlags(n)
+			delete(body, "trace_flags")
+		}
+	} else if active.TraceID() == tid && active.SpanID() == sid {
+		flags = active.TraceFlags()
+	}
+	return trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: sid, TraceFlags: flags})
 }
 
 func (s *stream) Emit(ctx context.Context, r mtel.Record) {
@@ -189,10 +209,8 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		return
 	}
 	summary := spanSummary(r)
-	isSpanEvent := !summary && spanEvent(r)
-	captured := isSpanEvent || summary
 	var body map[string]any
-	if captured {
+	if summary {
 		body = maps.Clone(map[string]any(r.Body))
 	} else {
 		body, err = jsonFields(r.Body)
@@ -205,7 +223,7 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 	if s.processor != nil {
 		var detected map[string]any
 		var schema string
-		if captured {
+		if summary {
 			if resourceFields, ok := local["resource"].(map[string]any); ok {
 				detected = resourceFields
 				delete(local, "resource")
@@ -218,31 +236,8 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		source := resourceFields(local, detected)
 		res = resource.NewWithAttributes(schema, toAttributes(source)...)
 	}
-	fields := maps.Clone(r.Context)
-	sc := trace.SpanContextFromContext(ctx)
-	if captured {
-		sc = trace.SpanContext{}
-		flags := local
-		if summary {
-			flags = body
-		}
-		traceID, tErr := trace.TraceIDFromHex(fields["trace_id"])
-		spanID, sErr := trace.SpanIDFromHex(fields["span_id"])
-		raw, err := json.Marshal(flags["trace_flags"])
-		n, parseErr := strconv.ParseUint(string(raw), 10, 8)
-		if parseErr == nil && err == nil && tErr == nil && sErr == nil {
-			sc = trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: trace.TraceFlags(n)})
-			delete(flags, "trace_flags")
-		}
-	}
-	if sc.IsValid() {
-		if fields["trace_id"] == sc.TraceID().String() {
-			delete(fields, "trace_id")
-		}
-		if fields["span_id"] == sc.SpanID().String() {
-			delete(fields, "span_id")
-		}
-	}
+	fields := r.Context
+	sc := eventSpan(trace.SpanContextFromContext(ctx), fields, body, summary)
 	attrs := make(map[string]any, len(body)+len(local)+len(fields))
 	scope := "monotelemetry"
 	take := func(key string) (string, bool) {
@@ -273,7 +268,7 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		delete(body, slog.MessageKey)
 	}
 	var opts []log.LoggerOption
-	if captured {
+	if summary {
 		if component, ok := local["component"].(string); ok && component != "" {
 			scope = component
 			delete(local, "component")
@@ -294,31 +289,20 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		scope = logger
 		delete(body, "logger")
 	}
-	if captured {
-		original := body
-		if isSpanEvent {
-			if count, ok := local["dropped_attributes_count"].(json.Number); ok {
-				delete(local, "dropped_attributes_count")
-				attrs["dropped_attributes_count"] = count
-			}
-		} else {
-			if count, ok := body["dropped_attributes_count"]; ok {
-				attrs["dropped_attributes_count"] = count
-				delete(body, "dropped_attributes_count")
-			}
-			original, _ = body["attributes"].(map[string]any)
-			original = maps.Clone(original)
-			if original != nil {
-				body["attributes"] = original
-			}
+	if summary {
+		if count, ok := body["dropped_attributes_count"]; ok {
+			attrs["dropped_attributes_count"] = count
+			delete(body, "dropped_attributes_count")
 		}
+		original, _ := body["attributes"].(map[string]any)
+		original = maps.Clone(original)
 		for k, v := range original {
 			prefix, field, _ := strings.Cut(k, ".")
 			_, bodyKey := body[field]
 			_, sourceKey := local[field]
 			_, contextKey := r.Context[field]
 			if k == "" || k == "body" || k == "context" || k == "source" || k == "body.attributes" ||
-				(prefix == "body" && !isSpanEvent && bodyKey) ||
+				(prefix == "body" && bodyKey) ||
 				(prefix == "source" && sourceKey) || (prefix == "context" && contextKey) {
 				continue
 			}
@@ -327,7 +311,9 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 				delete(original, k)
 			}
 		}
-		if !isSpanEvent && original != nil && len(original) == 0 {
+		if len(original) > 0 {
+			body["attributes"] = original
+		} else if original != nil {
 			delete(body, "attributes")
 		}
 	}
@@ -356,6 +342,9 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		attrs["source."+k] = v
 	}
 	for k, v := range fields {
+		if sc.IsValid() && (k == "trace_id" || k == "span_id") {
+			continue
+		}
 		attrs["context."+k] = v
 	}
 	record.AddAttributes(toAttributes(attrs)...)

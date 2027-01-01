@@ -178,11 +178,12 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		scope := (<-records).ScopeLogs[0]
 		byScope[scope.Scope.Name] = append(byScope[scope.Scope.Name], scope.LogRecords...)
 	}
-	plain := append(byScope["monotelemetry"], byScope["store"]...)
-	spans := append(byScope["catalog"], byScope["library"]...)
-	if len(plain) != 4 || len(spans) != 3 {
+	if len(byScope["monotelemetry"]) != 4 || len(byScope["store"]) != 1 || len(byScope["catalog"]) != 1 || len(byScope["library"]) != 1 {
 		t.Fatal(byScope)
 	}
+	ordinary := byScope["monotelemetry"]
+	spans := []*logs.LogRecord{byScope["catalog"][0], ordinary[3], byScope["library"][0]}
+	plain := append(ordinary[:3:3], byScope["store"][0])
 	for i, name := range []string{"item.created", "log", "log", "stock.adjusted"} {
 		entry := plain[i]
 		attrs := values(entry.Attributes)
@@ -289,7 +290,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		case 1:
-			if attrs["quantity"].GetIntValue() != 4 || attrs["message"].GetStringValue() != "item" || len(body) != 0 {
+			if body["quantity"].GetIntValue() != 4 || body["message"].GetStringValue() != "item" || attrs["source.component"].GetStringValue() != "catalog" {
 				t.Fatal(entry)
 			}
 		case 2:
@@ -484,7 +485,7 @@ func TestErrorFieldsToCollector(t *testing.T) {
 		if attrs["error.type"] != nil || attrs["http.method"] != nil || inherited["trace_id"].GetStringValue() != "order-id" || inherited["span_id"].GetStringValue() != "stage-id" {
 			t.Fatal(entry)
 		}
-		if i < 3 && (!bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != 0x81) {
+		if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
 			t.Fatal(entry)
 		}
 		switch i {
@@ -503,9 +504,6 @@ func TestErrorFieldsToCollector(t *testing.T) {
 			}
 		default:
 			if attrs["exception.type"] != nil || attrs["exception.message"] != nil || body["error.type"].GetStringValue() != "domain" || body["exception.type"].GetStringValue() != "custom" {
-				t.Fatal(entry)
-			}
-			if i == 3 && (len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0) {
 				t.Fatal(entry)
 			}
 		}
@@ -562,32 +560,40 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	for _, name := range []string{"span", "exception", "query.result"} {
 		res := <-records
 		origin := values(res.Resource.Attributes)
-		if res.SchemaUrl != "https://example.org/resource" || origin["service.name"].GetStringValue() != "native" || origin["process.pid"].GetIntValue() != 7 || origin["cloud.region"].GetStringValue() != "east" {
-			t.Fatal(res)
-		}
 		scope := res.ScopeLogs[0]
-		if scope.Scope.Name != "db.driver" || scope.Scope.Version != "2.1" || scope.SchemaUrl != "https://example.org/scope" || values(scope.Scope.Attributes)["driver"].GetStringValue() != "sql" {
-			t.Fatal(scope)
-		}
 		entry := scope.LogRecords[0]
 		attrs := values(entry.Attributes)
 		body := groupFields(attrs, "body")
-		if local := groupFields(attrs, "source"); len(local) != 1 || local["service"].GetStringValue() != "local" {
-			t.Fatal(entry)
+		local := groupFields(attrs, "source")
+		if origin["cloud.region"].GetStringValue() != "east" {
+			t.Fatal(res)
+		}
+		if name == "span" {
+			if res.SchemaUrl != "https://example.org/resource" || origin["service.name"].GetStringValue() != "native" || origin["process.pid"].GetIntValue() != 7 {
+				t.Fatal(res)
+			}
+			if scope.Scope.Name != "db.driver" || scope.Scope.Version != "2.1" || scope.SchemaUrl != "https://example.org/scope" || values(scope.Scope.Attributes)["driver"].GetStringValue() != "sql" {
+				t.Fatal(scope)
+			}
+			if len(local) != 1 || local["service"].GetStringValue() != "local" {
+				t.Fatal(entry)
+			}
+		} else if scope.Scope.Name != "monotelemetry" || origin["service.name"].GetStringValue() != "local" || local["component"].GetStringValue() != "db.driver" || local["trace_flags"] != nil {
+			t.Fatal(res)
 		}
 		if entry.EventName != name || entry.ObservedTimeUnixNano == 0 || entry.Flags != uint32(span.SpanContext().TraceFlags()) || entry.SeverityNumber != 0 {
 			t.Fatal(entry)
 		}
 		switch name {
 		case "exception":
-			if attrs["exception.message"].GetStringValue() != "filtered" || attrs["exception.stacktrace"].GetStringValue() == "" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["error.type"] != nil {
+			if body["exception.message"].GetStringValue() != "filtered" || body["exception.stacktrace"].GetStringValue() == "" || body["exception.type"].GetStringValue() != "*errors.errorString" || attrs["error.type"] != nil {
 				t.Fatal(entry)
 			}
 		case "query.result":
-			if !attrs["db.hit"].GetBoolValue() || attrs["http.response.status_code"].GetIntValue() != 200 || !bytes.Equal(attrs["db.token"].GetBytesValue(), []byte{1, 2}) {
+			if !body["db.hit"].GetBoolValue() || body["http.response.status_code"].GetIntValue() != 200 || body["db.token"].GetStringValue() != "AQI=" {
 				t.Fatal(entry)
 			}
-			if attrs["dropped_attributes_count"].GetIntValue() != 1 || body["dropped_attributes_count"].GetIntValue() != 7 || entry.DroppedAttributesCount != 0 {
+			if local["dropped_attributes_count"].GetIntValue() != 1 || body["dropped_attributes_count"].GetIntValue() != 7 || entry.DroppedAttributesCount != 0 {
 				t.Fatal(entry)
 			}
 		case "span":
@@ -909,21 +915,48 @@ func TestReplayUsesOnlyCapturedSpanFields(t *testing.T) {
 		group := (<-records).ScopeLogs[0]
 		entry := group.LogRecords[0]
 		id := original.SpanContext().SpanID()
-		if !bytes.Equal(entry.SpanId, id[:]) || group.Scope.Name != "edited" || group.Scope.Version != "1.0" {
+		if !bytes.Equal(entry.SpanId, id[:]) {
 			t.Fatal(group)
 		}
 		attrs := values(entry.Attributes)
-		prefix := ""
 		if event.Name == "span" {
-			prefix = "body."
+			if group.Scope.Name != "edited" || group.Scope.Version != "1.0" || entry.Flags != uint32(original.SpanContext().TraceFlags()) {
+				t.Fatal(group)
+			}
+		} else if _, ok := event.Source["trace_flags"]; ok || group.Scope.Name != "monotelemetry" || attrs["source.component"].GetStringValue() != "edited" || entry.Flags != 0 {
+			t.Fatal(group)
 		}
-		if attrs[prefix+"count"].GetIntValue() != 42 || attrs[prefix+"offset"].GetIntValue() != -2 {
+		if attrs["body.count"].GetIntValue() != 42 || attrs["body.offset"].GetIntValue() != -2 {
 			t.Fatal(entry)
 		}
-		clear(r.Context)
+		delete(r.Context, "span_id")
 		sink.Emit(ctx, r)
 		entry = (<-records).ScopeLogs[0].LogRecords[0]
 		if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 {
+			t.Fatal(entry)
+		}
+	}
+}
+
+func TestExportUsesIDsAsAPairRegardlessOfSourceFlags(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	sink := httpSink(t, endpoint)
+	active := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: 1})
+	ctx := trace.ContextWithSpanContext(t.Context(), active)
+	for _, fields := range []map[string]string{
+		nil, {"trace_id": active.TraceID().String()}, {"trace_id": active.TraceID().String(), "span_id": "0000000000000000"},
+	} {
+		sink.Emit(ctx, mtel.Record{Name: "read", Body: mtel.Fields{"rows": 4}, Source: mtel.Fields{"trace_flags": 0}, Context: fields})
+		entry := (<-records).ScopeLogs[0].LogRecords[0]
+		attrs := values(entry.Attributes)
+		if attrs["source.trace_flags"] == nil || attrs["body.rows"].GetIntValue() != 4 {
+			t.Fatal(entry)
+		}
+		if fields == nil {
+			if entry.Flags != 1 || len(entry.SpanId) == 0 || len(entry.TraceId) == 0 {
+				t.Fatal(entry)
+			}
+		} else if entry.Flags != 0 || len(entry.SpanId) != 0 || len(entry.TraceId) != 0 || attrs["context.trace_id"] == nil {
 			t.Fatal(entry)
 		}
 	}

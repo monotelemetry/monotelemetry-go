@@ -12,7 +12,7 @@ import (
 // If either ID conflicts or the span is invalid, both fields stay unchanged.
 func SpanContextSink(next mtel.Sink) mtel.Sink {
 	return mtel.MapSink(next, func(ctx context.Context, r mtel.Record) mtel.Record {
-		if spanSummary(r) || spanEvent(r) {
+		if spanSummary(r) {
 			return r
 		}
 		r.Context = otelcontext.WithIDs(r.Context, trace.SpanContextFromContext(ctx))

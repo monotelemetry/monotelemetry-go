@@ -94,11 +94,11 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 	ctx = context.WithValue(ctx, bridge.Generated{}, true)
 	emitter.Capture(ctx, mtel.Record{
-		Time: s.EndTime(), Name: "span", Body: body, Source: source(s, attrs, 0, false), Context: fields,
+		Time: s.EndTime(), Name: "span", Body: body, Source: source(s, attrs, 0), Context: fields,
 	})
 	for _, event := range s.Events() {
 		emitter.Capture(ctx, mtel.Record{
-			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes, event.DroppedAttributeCount, true), Context: fields,
+			Time: event.Time, Name: event.Name, Body: fromAttributes(event.Attributes), Source: source(s, event.Attributes, event.DroppedAttributeCount), Context: fields,
 		})
 	}
 }
@@ -149,12 +149,9 @@ func attributeValue(v attribute.Value) any {
 	}
 }
 
-func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue, dropped int, event bool) mtel.Fields {
+func source(s sdktrace.ReadOnlySpan, attrs []attribute.KeyValue, dropped int) mtel.Fields {
 	scope := s.InstrumentationScope()
 	source := mtel.Fields{"component": scope.Name}
-	if event {
-		source["trace_flags"] = int(s.SpanContext().TraceFlags())
-	}
 	if scope.Version != "" {
 		source["scope_version"] = scope.Version
 	}
