@@ -78,7 +78,7 @@ func (s *stream) Flush(ctx context.Context) {
 	}
 }
 
-func (s *stream) logger(res *resource.Resource, scope string, span bridge.Span) log.Logger {
+func (s *stream) logger(res *resource.Resource, scope string, opts []log.LoggerOption) log.Logger {
 	var provider log.LoggerProvider
 	if s.processor == nil {
 		provider = s.provider
@@ -91,7 +91,7 @@ func (s *stream) logger(res *resource.Resource, scope string, span bridge.Span) 
 		provider = s.provider
 		s.mu.Unlock()
 	}
-	return provider.Logger(scope, log.WithInstrumentationVersion(span.Version), log.WithSchemaURL(span.ScopeSchema), log.WithInstrumentationAttributes(toAttributes(span.ScopeAttributes)...))
+	return provider.Logger(scope, opts...)
 }
 
 func severity(level string) log.Severity {
@@ -163,21 +163,38 @@ func resourceFields(local map[string]any, detected map[string]any) map[string]an
 	return res
 }
 
-func takeError(fields map[string]any, path []string) (string, bool) {
-	key := path[0]
-	if len(path) == 1 {
-		message, ok := fields[key].(string)
-		if ok {
-			delete(fields, key)
+func spanSummary(r mtel.Record) bool {
+	_, hasSpanName := r.Body["span_name"].(string)
+	_, hasKind := r.Body["kind"].(string)
+	return r.Name == "span" && hasSpanName && hasKind
+}
+
+func eventSpan(active trace.SpanContext, fields map[string]string, body map[string]any, summary bool) trace.SpanContext {
+	traceID, hasTrace := fields["trace_id"]
+	spanID, hasSpan := fields["span_id"]
+	if !hasTrace && !hasSpan && !summary {
+		return active
+	}
+	tid, err := trace.TraceIDFromHex(traceID)
+	if err != nil {
+		return trace.SpanContext{}
+	}
+	sid, err := trace.SpanIDFromHex(spanID)
+	if err != nil {
+		return trace.SpanContext{}
+	}
+	var flags trace.TraceFlags
+	if summary {
+		raw, err := json.Marshal(body["trace_flags"])
+		n, parseErr := strconv.ParseUint(string(raw), 10, 8)
+		if err == nil && parseErr == nil {
+			flags = trace.TraceFlags(n)
+			delete(body, "trace_flags")
 		}
-		return message, ok
+	} else if active.TraceID() == tid && active.SpanID() == sid {
+		flags = active.TraceFlags()
 	}
-	nested, _ := fields[key].(map[string]any)
-	message, ok := takeError(nested, path[1:])
-	if ok && len(nested) == 0 {
-		delete(fields, key)
-	}
-	return message, ok
+	return trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: sid, TraceFlags: flags})
 }
 
 func (s *stream) Emit(ctx context.Context, r mtel.Record) {
@@ -186,19 +203,14 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 	record.SetObservedTimestamp(time.Now())
 	record.SetEventName(r.Name)
 	record.SetBody(attribute.StringValue(r.Name))
-	span, isSpan := ctx.Value(bridge.SpanKey{}).(bridge.Span)
 	local, err := jsonFields(r.Source)
 	if err != nil {
 		bridge.Warn("OpenTelemetry dropped an event because source encoding failed")
 		return
 	}
-	var res *resource.Resource
-	if s.processor != nil {
-		source := resourceFields(local, span.Resource)
-		res = resource.NewWithAttributes(span.ResourceSchema, toAttributes(source)...)
-	}
+	summary := spanSummary(r)
 	var body map[string]any
-	if isSpan {
+	if summary {
 		body = maps.Clone(map[string]any(r.Body))
 	} else {
 		body, err = jsonFields(r.Body)
@@ -207,84 +219,90 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 			return
 		}
 	}
-	fields := maps.Clone(r.Context)
-	sc := trace.SpanContextFromContext(ctx)
-	if sc.IsValid() {
-		if fields["trace_id"] == sc.TraceID().String() {
-			delete(fields, "trace_id")
+	var res *resource.Resource
+	if s.processor != nil {
+		var detected map[string]any
+		var schema string
+		if summary {
+			if resourceFields, ok := local["resource"].(map[string]any); ok {
+				detected = resourceFields
+				delete(local, "resource")
+			}
+			if u, ok := local["resource_schema_url"].(string); ok {
+				schema = u
+				delete(local, "resource_schema_url")
+			}
 		}
-		if fields["span_id"] == sc.SpanID().String() {
-			delete(fields, "span_id")
-		}
+		source := resourceFields(local, detected)
+		res = resource.NewWithAttributes(schema, toAttributes(source)...)
 	}
+	fields := r.Context
+	sc := eventSpan(trace.SpanContextFromContext(ctx), fields, body, summary)
 	attrs := make(map[string]any, len(body)+len(local)+len(fields))
 	scope := "monotelemetry"
-	if native, captured := ctx.Value(bridge.LogKey{}).(bridge.Log); captured {
-		take := func(key string) (string, bool) {
-			if value, ok := native.Overrides[key]; ok {
-				return value, true
-			}
-			value, ok := body[key].(string)
-			if ok {
-				delete(body, key)
-			}
-			return value, ok
+	take := func(key string) (string, bool) {
+		value, ok := body[key].(string)
+		if ok {
+			delete(body, key)
 		}
-		if level, ok := take(slog.LevelKey); ok {
-			record.SetSeverity(severity(level))
-			record.SetSeverityText(level)
+		return value, ok
+	}
+	message, hasMessage := body[slog.MessageKey].(string)
+	if msg, ok := take("error"); ok {
+		attrs["exception.message"] = msg
+		if kind, ok := take("error_type"); ok {
+			attrs["exception.type"] = kind
 		}
-		if msg, ok := take(slog.MessageKey); ok {
-			record.SetBody(attribute.StringValue(msg))
-		}
-		if native.Named {
-			if name, ok := take("logger"); ok {
-				scope = name
-			}
-		}
-		if len(native.ErrorPath) > 0 {
-			if msg, ok := takeError(body, native.ErrorPath); ok {
-				attrs["exception.message"] = msg
-				if kind, ok := take("error_type"); ok {
-					attrs["exception.type"] = kind
-				}
-				if native.Stack {
-					if stack, ok := take("stacktrace"); ok {
-						attrs["exception.stacktrace"] = stack
-					}
-				}
-			}
+		if stack, ok := take("stacktrace"); ok {
+			attrs["exception.stacktrace"] = stack
 		}
 	}
-	if isSpan {
-		scope = span.Scope
-		if scope != "" && local["component"] == scope {
+	level, _ := body[slog.LevelKey].(string)
+	if number := severity(level); number != log.SeverityUndefined {
+		record.SetSeverity(number)
+		record.SetSeverityText(level)
+		delete(body, slog.LevelKey)
+	}
+	if hasMessage {
+		record.SetBody(attribute.StringValue(message))
+		delete(body, slog.MessageKey)
+	}
+	var opts []log.LoggerOption
+	if summary {
+		if component, ok := local["component"].(string); ok && component != "" {
+			scope = component
 			delete(local, "component")
-		}
-		if span.DroppedAttributes > 0 {
-			attrs["dropped_attributes_count"] = span.DroppedAttributes
-		}
-		original := body
-		if !span.Event {
-			if sc.IsValid() && body["trace_flags"] == int(sc.TraceFlags()) {
-				delete(body, "trace_flags")
+			if v, ok := local["scope_version"].(string); ok {
+				opts = append(opts, log.WithInstrumentationVersion(v))
+				delete(local, "scope_version")
 			}
-			if body["dropped_attributes_count"] == span.DroppedAttributes {
-				delete(body, "dropped_attributes_count")
+			if u, ok := local["scope_schema_url"].(string); ok {
+				opts = append(opts, log.WithSchemaURL(u))
+				delete(local, "scope_schema_url")
 			}
-			original, _ = body["attributes"].(map[string]any)
-			original = maps.Clone(original)
-			if original != nil {
-				body["attributes"] = original
+			if a, ok := local["scope_attributes"].(map[string]any); ok {
+				opts = append(opts, log.WithInstrumentationAttributes(toAttributes(a)...))
+				delete(local, "scope_attributes")
 			}
 		}
+	} else if logger, ok := body["logger"].(string); ok && logger != "" && (hasMessage || record.Severity() != log.SeverityUndefined) {
+		scope = logger
+		delete(body, "logger")
+	}
+	if summary {
+		if count, ok := body["dropped_attributes_count"]; ok {
+			attrs["dropped_attributes_count"] = count
+			delete(body, "dropped_attributes_count")
+		}
+		original, _ := body["attributes"].(map[string]any)
+		original = maps.Clone(original)
 		for k, v := range original {
 			prefix, field, _ := strings.Cut(k, ".")
 			_, bodyKey := body[field]
 			_, sourceKey := local[field]
 			_, contextKey := r.Context[field]
 			if k == "" || k == "body" || k == "context" || k == "source" || k == "body.attributes" ||
-				(prefix == "body" && !span.Event && bodyKey) ||
+				(prefix == "body" && bodyKey) ||
 				(prefix == "source" && sourceKey) || (prefix == "context" && contextKey) {
 				continue
 			}
@@ -293,7 +311,9 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 				delete(original, k)
 			}
 		}
-		if !span.Event && original != nil && len(original) == 0 {
+		if len(original) > 0 {
+			body["attributes"] = original
+		} else if original != nil {
 			delete(body, "attributes")
 		}
 	}
@@ -308,7 +328,8 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		if attrs["code.file.path"] == file && attrs["code.line.number"] == line {
 			delete(local, "code_location")
 		}
-		if fn, ok := ctx.Value(bridge.FunctionKey{}).(string); ok {
+		if fn, ok := local["function"].(string); ok {
+			delete(local, "function")
 			attrs["code.function.name"] = fn
 		}
 	}
@@ -321,10 +342,13 @@ func (s *stream) Emit(ctx context.Context, r mtel.Record) {
 		attrs["source."+k] = v
 	}
 	for k, v := range fields {
+		if sc.IsValid() && (k == "trace_id" || k == "span_id") {
+			continue
+		}
 		attrs["context."+k] = v
 	}
 	record.AddAttributes(toAttributes(attrs)...)
-	logger := s.logger(res, scope, span)
+	logger := s.logger(res, scope, opts)
 	ctx = context.WithValue(context.Background(), bridge.Suppress{}, true)
 	if sc.IsValid() {
 		ctx = trace.ContextWithSpanContext(ctx, sc)
@@ -369,12 +393,26 @@ func value(v any) attribute.Value {
 	case map[string]any:
 		return attribute.MapValue(toAttributes(x)...)
 	}
-	if list := reflect.ValueOf(v); list.Kind() == reflect.Slice {
+	list := reflect.ValueOf(v)
+	switch list.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return attribute.Int64Value(list.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return value(json.Number(strconv.FormatUint(list.Uint(), 10)))
+	case reflect.Float32, reflect.Float64:
+		return attribute.Float64Value(list.Float())
+	case reflect.Slice, reflect.Array:
 		a := make([]attribute.Value, list.Len())
 		for i := range a {
 			a[i] = value(list.Index(i).Interface())
 		}
 		return attribute.SliceValue(a...)
+	}
+	if v != nil {
+		encoded, err := jsonFields(mtel.Fields{"value": v})
+		if err == nil {
+			return value(encoded["value"])
+		}
 	}
 	return attribute.Value{}
 }

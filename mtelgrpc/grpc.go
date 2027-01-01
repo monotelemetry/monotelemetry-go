@@ -3,6 +3,7 @@ package mtelgrpc
 
 import (
 	"context"
+	"slices"
 
 	"go.monotelemetry.io/mtel/propagation"
 	"google.golang.org/grpc/metadata"
@@ -10,35 +11,41 @@ import (
 )
 
 type handler struct {
-	client bool
+	client, baggage, trace bool
 }
 
 // NewServerHandler extracts incoming metadata into the RPC context.
-func NewServerHandler() stats.Handler {
-	return handler{}
+func NewServerHandler(options ...propagation.Option) stats.Handler {
+	return handler{baggage: !slices.Contains(options, propagation.WithoutBaggage), trace: !slices.Contains(options, propagation.WithoutTraceContext)}
 }
 
 // NewClientHandler adds propagation metadata from each outgoing RPC context.
-func NewClientHandler() stats.Handler {
-	return handler{client: true}
+func NewClientHandler(options ...propagation.Option) stats.Handler {
+	return handler{client: true, baggage: !slices.Contains(options, propagation.WithoutBaggage), trace: !slices.Contains(options, propagation.WithoutTraceContext)}
 }
 
 func (h handler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
-	p := propagation.Propagator{}
 	if !h.client {
-		ctx = p.Extract(ctx, metadata.ValueFromIncomingContext(ctx, "baggage"))
-		return p.ExtractTrace(ctx, metadata.ValueFromIncomingContext(ctx, "traceparent"), metadata.ValueFromIncomingContext(ctx, "tracestate"))
+		if h.baggage {
+			ctx = propagation.Extract(ctx, metadata.ValueFromIncomingContext(ctx, "baggage"))
+		}
+		if !h.trace {
+			return ctx
+		}
+		return propagation.ExtractTrace(ctx, metadata.ValueFromIncomingContext(ctx, "traceparent"), metadata.ValueFromIncomingContext(ctx, "tracestate"))
 	}
 	md, _ := metadata.FromOutgoingContext(ctx)
-	if v := p.Inject(ctx, md.Get("baggage")); v != "" {
-		if md == nil {
-			md = metadata.MD{}
+	if h.baggage {
+		if v := propagation.Inject(ctx, md.Get("baggage")); v != "" {
+			if md == nil {
+				md = metadata.MD{}
+			}
+			md.Set("baggage", v)
+			ctx = metadata.NewOutgoingContext(ctx, md)
 		}
-		md.Set("baggage", v)
-		ctx = metadata.NewOutgoingContext(ctx, md)
 	}
-	if len(md.Get("traceparent")) == 0 && len(md.Get("tracestate")) == 0 {
-		parent, state := p.InjectTrace(ctx)
+	if h.trace && len(md.Get("traceparent")) == 0 && len(md.Get("tracestate")) == 0 {
+		parent, state := propagation.InjectTrace(ctx)
 		if parent != "" {
 			ctx = metadata.AppendToOutgoingContext(ctx, "traceparent", parent)
 		}

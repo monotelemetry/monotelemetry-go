@@ -9,15 +9,7 @@ import (
 	"time"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/propagation"
 )
-
-func ExampleRecord_AddContext() {
-	r := mtel.Record{Context: map[string]string{"file_id": "F42"}}
-	r.AddContext("file_id", "F99")
-	fmt.Println(r.Context["file_id"])
-	// Output: F42
-}
 
 func ExampleInit() {
 	if err := mtel.Init("uploads", mtel.TerminalSink{}); err != nil {
@@ -77,7 +69,7 @@ func ExampleGet() {
 func ExampleEvent() {
 	sink := mtel.SinkFunc(func(_ context.Context, r mtel.Record) { fmt.Println(r.Name) })
 	ctx := mtel.WithEmitter(context.Background(), mtel.New(nil, sink))
-	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"pages": 3})
 	// Output: file.indexed
 }
 
@@ -120,15 +112,6 @@ func ExampleMultiSink() {
 	// Output:
 	// file.uploaded
 	// 4096
-}
-
-func ExampleTraceIDSink() {
-	p := propagation.Propagator{}
-	parents := []string{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
-	ctx := p.ExtractTrace(context.Background(), parents, nil)
-	sink := mtel.SinkFunc(func(_ context.Context, r mtel.Record) { fmt.Println(r.Context["trace_id"]) })
-	mtel.New(nil, mtel.TraceIDSink(sink)).Event(ctx, "file.uploaded", nil)
-	// Output: 4bf92f3577b34da6a3ce929d0e0e4736
 }
 
 func ExampleMapSink() {

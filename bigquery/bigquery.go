@@ -13,25 +13,20 @@ import (
 	"strings"
 	"time"
 
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/bridge"
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
-// Sink queues events for BigQuery. Emit enqueues a record, Flush waits for pending writes and Shutdown drains and stops the writer.
-type Sink = dbsink.Sink
-
-// QueueConfig limits queued events and buffered bytes. Zero selects 8,192 events and 16 MiB respectively. Negative limits are invalid.
-type QueueConfig = dbsink.QueueConfig
-
 var component = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 // New creates a sink from an authorized HTTP client and a project.dataset.table name.
-func New(client *http.Client, table string) (*Sink, error) {
-	return NewWithQueue(client, table, QueueConfig{})
+func New(client *http.Client, table string) (batch.Sink, error) {
+	return NewWithQueue(client, table, batch.QueueConfig{})
 }
 
 // NewWithQueue creates a sink from an authorized HTTP client and a project.dataset.table name with explicit buffering limits.
-func NewWithQueue(client *http.Client, table string, config QueueConfig) (*Sink, error) {
+func NewWithQueue(client *http.Client, table string, config batch.QueueConfig) (batch.Sink, error) {
 	if client == nil {
 		return nil, errors.New("bigquery: missing authorized HTTP client")
 	}
@@ -42,7 +37,7 @@ func NewWithQueue(client *http.Client, table string, config QueueConfig) (*Sink,
 	url := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s/datasets/%s/tables/%s/insertAll", parts[0], parts[1], parts[2])
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return dbsink.New("BigQuery", config, func(ctx context.Context, batch dbsink.Batch) error {
+	return dbsink.New("BigQuery", config, nil, func(ctx context.Context, batch dbsink.Batch) error {
 		type fields struct {
 			Time    string `json:"time"`
 			Name    string `json:"name"`

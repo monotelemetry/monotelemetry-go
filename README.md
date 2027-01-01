@@ -33,13 +33,13 @@ func main() {
 	ctx := mtel.With(context.Background(), "project_id", "P7")
 	ctx = mtel.With(ctx, "file_id", "F42")
 	mtel.Event(ctx, "file.uploaded", mtel.Fields{"size_bytes": 4096})
-	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"pages": 3})
 }
 ```
 
 Run `go run .`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `project_id="P7"` and `file_id="F42"`.
 
-- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. Each call to `mtel.With` returns a new context. Pass it to the code that records related events.
 
@@ -61,7 +61,7 @@ import (
 )
 
 func index(ctx context.Context) {
-	mtel.Event(ctx, "file.indexed", mtel.Fields{"page_count": 3})
+	mtel.Event(ctx, "file.indexed", mtel.Fields{"pages": 3})
 }
 
 func main() {
@@ -87,18 +87,18 @@ Pass a sink to `mtel.Init` once at startup. `mtel.TerminalSink` writes a summary
 
 To store events, [create the table and choose a database sink](https://monotelemetry.io/docs/sdk/go#database-sinks).
 
-For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Delivery failures go to standard error.
+For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Both calls return context cancellation or timeout errors. Delivery failures go to standard error.
 
-Use `mtel.New` for an independent emitter. `mtel.WithEmitter(ctx, app)` selects it for downstream calls and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/go#local-emitter) for filtering and sending events to multiple destinations.
+Use `mtel.New` for an independent emitter. `mtel.WithEmitter(ctx, app)` selects it for downstream calls and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/go#custom-emitters-and-routing) for filtering and sending events to multiple destinations.
 
 ## Integrations
 
 Enable propagation only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
 
-- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/go#context-propagation) — net/http and gRPC.
+- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/go#http-and-grpc-propagation) — net/http and gRPC.
 - [Database sinks](https://monotelemetry.io/docs/sdk/go#database-sinks) — BigQuery, ClickHouse, DuckDB, PostgreSQL, ScopeDB and Snowflake.
-- [Log and span capture](https://monotelemetry.io/docs/sdk/go#capture) — slog, zap and OpenTelemetry spans.
-- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/go#export-events) — use an existing logger provider or configure an OTLP exporter.
+- [Log and span capture](https://monotelemetry.io/docs/sdk/go#log-and-span-capture) — slog, zap and OpenTelemetry spans.
+- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/go#opentelemetry-export) — use an existing logger provider or configure an OTLP exporter.
 
 ## Look up an API
 

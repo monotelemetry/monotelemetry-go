@@ -29,6 +29,9 @@ func TestScopedEmitter(t *testing.T) {
 			if !strings.HasPrefix(r.Source["code_location"].(string), "emitter_test.go:") {
 				t.Fatalf("unexpected location: %v", r.Source["code_location"])
 			}
+			if _, ok := r.Source["function"]; ok || r.Source["component"] != "mtel_test" {
+				t.Fatalf("unexpected caller fields: %v", r.Source)
+			}
 			got = append(got, service+"."+r.Name)
 			mtel.Event(ctx, "recursive", nil)
 		}))
@@ -41,7 +44,7 @@ func TestScopedEmitter(t *testing.T) {
 	app.Event(inner, "explicit", nil)
 	mtel.Event(inner, "done", nil)
 	mtel.Event(mtel.WithEmitter(outer, app), "restored", nil)
-	if got := (propagation.Propagator{}).Inject(inner, nil); got != "file_id=F42" {
+	if got := propagation.Inject(inner, nil); got != "file_id=F42" {
 		t.Fatalf("unexpected baggage: %s", got)
 	}
 	want := []string{"worker.start", "audit.nested", "app.explicit", "worker.done", "app.restored"}
@@ -60,16 +63,20 @@ func TestScopedAdapterEmitters(t *testing.T) {
 	ctx := mtel.WithEmitter(t.Context(), worker)
 	slog.New(mtelslog.New(nil)).InfoContext(ctx, "hello")
 	slog.New(mtelslog.New(app)).InfoContext(ctx, "hello")
-	zap.New(mtelzap.New(t.Context(), nil)).Info("hello", mtelzap.Context(ctx))
+	logger := zap.New(mtelzap.New(nil)).With(mtelzap.Context(ctx))
+	logger.Info("bound")
+	logger.Info("override", mtelzap.Context(mtel.WithEmitter(ctx, app)))
+	logger.Info("restored")
+	zap.New(mtelzap.New(app)).Info("fixed", mtelzap.Context(ctx))
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(nil)))
 	defer provider.Shutdown(t.Context())
 	_, span := provider.Tracer("files").Start(ctx, "index")
 	span.AddEvent("indexed")
-	if err := provider.ForceFlush(t.Context()); err != nil || len(got) != 3 {
+	if err := provider.ForceFlush(t.Context()); err != nil || len(got) != 6 {
 		t.Fatalf("open span leaked events: %v, %v", got, err)
 	}
 	span.End()
-	want := []string{"worker.log", "app.log", "worker.log", "worker.span", "worker.indexed"}
+	want := []string{"worker.log", "app.log", "worker.log", "app.log", "worker.log", "app.log", "worker.span", "worker.indexed"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -134,8 +141,12 @@ func TestFilteredDestinations(t *testing.T) {
 	if calls != 6 || writes != 3 {
 		t.Fatalf("evaluated %d, delivered %d", calls, writes)
 	}
-	app.Flush(t.Context())
-	app.Shutdown(t.Context())
+	if err := app.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if dst.flushes != 1 || dst.stops != 1 || failed.flushes != 1 || failed.stops != 1 {
 		t.Fatal("expected one flush and shutdown per destination")
 	}
@@ -158,7 +169,7 @@ func TestSinkPanicsReachCaller(t *testing.T) {
 		"event":    func() { mtel.New(nil, byEvent).Event(ctx, "test", nil) },
 		"emit":     func() { app.Event(ctx, "test", nil) },
 		"flush":    func() { app.Flush(ctx) },
-		"shutdown": func() { app.Shutdown(ctx) },
+		"shutdown": func() { mtel.New(nil, mtel.MultiSink(sink)).Shutdown(ctx) },
 	} {
 		t.Run(want, func(t *testing.T) {
 			defer func() {

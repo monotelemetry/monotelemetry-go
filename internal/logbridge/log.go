@@ -11,8 +11,6 @@ import (
 
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/bridge"
-	"go.monotelemetry.io/mtel/internal/otelcontext"
-	"go.opentelemetry.io/otel/trace"
 )
 
 func JSONValue(value any) any {
@@ -47,12 +45,18 @@ type Fields struct {
 	errorType  string
 }
 
+func (f Fields) primaryError() bool {
+	return len(f.errorPath) == 1 && f.errorPath[0] == "error"
+}
+
 func (f *Fields) Field(path []string, key string, err error) bool {
 	if err != nil {
 		v := reflect.ValueOf(err)
 		if v.Kind() != reflect.Pointer || !v.IsNil() {
-			f.errorType = v.Type().String()
-			f.errorPath = append(slices.Clip(path), key)
+			if !f.primaryError() || len(path) == 0 && key == "error" {
+				f.errorType = v.Type().String()
+				f.errorPath = append(slices.Clip(path), key)
+			}
 			return true
 		}
 	}
@@ -81,20 +85,14 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if name == "" {
 		name = "log"
 	}
-	var overrides map[string]string
 	set := func(key, value string) {
 		if _, exists := body[key]; !exists {
 			body[key] = value
-			return
 		}
-		if overrides == nil {
-			overrides = make(map[string]string)
-		}
-		overrides[key] = value
 	}
 	set(slog.LevelKey, level)
 	set(slog.MessageKey, message)
-	if f.errorType != "" {
+	if _, exists := body["error"]; f.errorType != "" && (!exists || f.primaryError()) {
 		set("error_type", f.errorType)
 	}
 	if f.Logger != "" {
@@ -103,13 +101,10 @@ func (f Fields) Emit(ctx context.Context, emitter *mtel.Emitter, at time.Time, p
 	if f.Stacktrace != "" {
 		set("stacktrace", f.Stacktrace)
 	}
-	ctx = context.WithValue(ctx, bridge.LogKey{}, bridge.Log{
-		Overrides: overrides,
-		Named:     f.Logger != "",
-		Stack:     f.Stacktrace != "",
-		ErrorPath: f.errorPath,
-	})
-	fields := otelcontext.WithIDs(bridge.Fields(ctx).Values, trace.SpanContextFromContext(ctx))
-	ctx, source := bridge.Caller(ctx, pc)
-	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source, Context: fields})
+	source, function := bridge.Caller(pc)
+	if function != "" {
+		source["function"] = function
+	}
+	ctx = context.WithValue(ctx, bridge.Generated{}, true)
+	emitter.Capture(context.WithoutCancel(ctx), mtel.Record{Time: at, Name: name, Body: body, Source: source})
 }

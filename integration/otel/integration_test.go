@@ -21,6 +21,7 @@ import (
 	"go.monotelemetry.io/mtel/mtelgrpc"
 	"go.monotelemetry.io/mtel/mtelhttp"
 	"go.monotelemetry.io/mtel/opentelemetry"
+	"go.monotelemetry.io/mtel/tracecontext"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
@@ -169,7 +170,7 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		body := groupFields(attrs, "body")
 		source := groupFields(attrs, "source")
 		inherited := groupFields(attrs, "context")
-		if len(attrs) != 3+len(body)+len(source)+len(inherited) || !strings.Contains(attrs["code.function.name"].GetStringValue(), ".monitor.") || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
+		if len(attrs) != 2+len(body)+len(source)+len(inherited) || attrs["code.function.name"] != nil || log.TimeUnixNano == 0 || log.ObservedTimeUnixNano < log.TimeUnixNano || attrs["code.line.number"].GetIntValue() == 0 || attrs["code.file.path"].GetStringValue() != "integration_test.go" {
 			t.Fatal(log)
 		}
 		if inherited["note"].GetStringValue() != note || inherited["request_id"].GetStringValue() != body["target"].GetStringValue() || inherited["region"].GetStringValue() != "east" || inherited["tenant_id"].GetStringValue() != "T42" {
@@ -241,6 +242,8 @@ func TestGRPCCollector(t *testing.T) {
 	spanID := trace.SpanID{3, 7: 4}
 	const flags = 0x81
 	const localID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	recordedTrace, _ := trace.TraceIDFromHex(localID)
+	recordedSpan, _ := trace.SpanIDFromHex("bbbbbbbbbbbbbbbb")
 	var received atomic.Int32
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -264,16 +267,14 @@ func TestGRPCCollector(t *testing.T) {
 				for _, entry := range scope.LogRecords {
 					attrs := values(entry.Attributes)
 					ctx := groupFields(attrs, "context")
-					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"].GetStringValue() != localID {
+					if ctx["user_id"].GetStringValue() != "U7" || ctx["trace_id"] != nil || ctx["span_id"] != nil || ctx["trace_flags"].GetStringValue() != "01" {
 						t.Error(entry)
 					}
-					if entry.EventName == "cart.item_added" {
-						body := groupFields(attrs, "body")
-						if body["quantity"].GetIntValue() != 2 || !bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != flags {
-							t.Error(entry)
-						}
-					} else if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
-						t.Error("linked event without a valid span", entry)
+					if entry.EventName == "cart.item_added" && groupFields(attrs, "body")["quantity"].GetIntValue() != 2 {
+						t.Error(entry)
+					}
+					if !bytes.Equal(entry.TraceId, recordedTrace[:]) || !bytes.Equal(entry.SpanId, recordedSpan[:]) || entry.Flags != 0 {
+						t.Error(entry)
 					}
 					if entry.EventName == "unsupported.event" {
 						ack.PartialSuccess = &collector.ExportLogsPartialSuccess{RejectedLogRecords: 1, ErrorMessage: "record rejected"}
@@ -431,7 +432,7 @@ func TestSharedGRPCConnectionKeepsEachRequestContext(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	records := make(chan mtel.Record, 4)
-	app := mtel.New(nil, mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+	app := mtel.New(nil, tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		records <- r
 	})))
 	started := make(chan struct{})

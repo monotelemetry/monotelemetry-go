@@ -32,26 +32,33 @@ func canonicalRequest(r *http.Request) *http.Request {
 }
 
 // Handler extracts Baggage and Trace Context before calling next with the derived request context.
-func Handler(next http.Handler) http.Handler {
-	p := propagation.Propagator{}
+func Handler(next http.Handler, options ...propagation.Option) http.Handler {
+	baggage := !slices.Contains(options, propagation.WithoutBaggage)
+	trace := !slices.Contains(options, propagation.WithoutTraceContext)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := canonicalRequest(r).Header
-		ctx := p.Extract(r.Context(), headers.Values("Baggage"))
-		ctx = p.ExtractTrace(ctx, headers.Values("Traceparent"), headers.Values("Tracestate"))
+		ctx := r.Context()
+		if baggage {
+			ctx = propagation.Extract(ctx, headers.Values("Baggage"))
+		}
+		if trace {
+			ctx = propagation.ExtractTrace(ctx, headers.Values("Traceparent"), headers.Values("Tracestate"))
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
 type transport struct {
-	base http.RoundTripper
+	base           http.RoundTripper
+	baggage, trace bool
 }
 
 // Transport injects request context into outgoing headers. A nil base uses http.DefaultTransport. Cross-origin redirects strip propagation headers.
-func Transport(base http.RoundTripper) http.RoundTripper {
+func Transport(base http.RoundTripper, options ...propagation.Option) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return transport{base: base}
+	return transport{base: base, baggage: !slices.Contains(options, propagation.WithoutBaggage), trace: !slices.Contains(options, propagation.WithoutTraceContext)}
 }
 
 func port(u *url.URL) string {
@@ -79,11 +86,13 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	original := r
 	r = canonicalRequest(r)
-	p := propagation.Propagator{}
-	value := p.Inject(r.Context(), r.Header.Values("Baggage"))
+	var value string
+	if t.baggage {
+		value = propagation.Inject(r.Context(), r.Header.Values("Baggage"))
+	}
 	var parent, state string
-	if len(r.Header.Values("Traceparent")) == 0 && len(r.Header.Values("Tracestate")) == 0 {
-		parent, state = p.InjectTrace(r.Context())
+	if t.trace && len(r.Header.Values("Traceparent")) == 0 && len(r.Header.Values("Tracestate")) == 0 {
+		parent, state = propagation.InjectTrace(r.Context())
 	}
 	if value != "" || parent != "" {
 		if r == original {

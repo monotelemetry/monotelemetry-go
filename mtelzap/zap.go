@@ -12,7 +12,6 @@ import (
 )
 
 type core struct {
-	ctx     context.Context
 	emitter *mtel.Emitter
 	filter  zapcore.LevelEnabler
 	bound   []zapcore.Field
@@ -20,20 +19,23 @@ type core struct {
 
 type requestContext struct{ context.Context }
 
-// Context associates this entry with ctx without serializing the context into log fields.
+// Context attaches ctx to a log entry or a logger derived with With.
+// An entry context takes precedence over the logger context.
 func Context(ctx context.Context) zapcore.Field {
 	return zapcore.Field{Type: zapcore.SkipType, Interface: requestContext{ctx}}
 }
 
-// New creates a zap core that sends entries to e using ctx by default.
-func New(ctx context.Context, e *mtel.Emitter) zapcore.Core {
-	return core{ctx: ctx, emitter: e}
+// New sends entries to e. With a nil emitter, the core uses the emitter in the
+// attached Context or falls back to the process default.
+func New(e *mtel.Emitter) zapcore.Core {
+	return core{emitter: e}
 }
 
-// Wrap adds event capture to a logger and respects its existing level filter.
-func Wrap(ctx context.Context, e *mtel.Emitter) zap.Option {
+// Wrap adds capture to a logger and respects its existing level filter.
+// A nil emitter selects the attached context’s emitter or the process default.
+func Wrap(e *mtel.Emitter) zap.Option {
 	return zap.WrapCore(func(base zapcore.Core) zapcore.Core {
-		return zapcore.NewTee(base, core{ctx: ctx, emitter: e, filter: base})
+		return zapcore.NewTee(base, core{emitter: e, filter: base})
 	})
 }
 
@@ -54,14 +56,14 @@ func (c core) Check(e zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedE
 }
 
 func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
-	ctx := c.ctx
+	ctx := context.Background()
 	enc := zapcore.NewMapObjectEncoder()
 	native := logbridge.Fields{Logger: e.LoggerName, Stacktrace: e.Stack}
 	var path []string
 	for _, fields := range [][]zapcore.Field{c.bound, fields} {
 		for _, f := range fields {
 			if f.Type == zapcore.SkipType {
-				if request, ok := f.Interface.(requestContext); ok {
+				if request, ok := f.Interface.(requestContext); ok && request.Context != nil {
 					ctx = request.Context
 				}
 				continue
@@ -78,7 +80,7 @@ func (c core) Write(e zapcore.Entry, fields []zapcore.Field) error {
 		}
 	}
 	normalize(enc.Fields, path)
-	native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.String(), e.Message, enc.Fields)
+	native.Emit(ctx, c.emitter, e.Time, e.Caller.PC, e.Level.CapitalString(), e.Message, enc.Fields)
 	return nil
 }
 

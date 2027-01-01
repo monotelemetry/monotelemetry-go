@@ -3,6 +3,7 @@ package mtel_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -102,7 +103,7 @@ func TestWrappedLoggersFollowApplicationLevels(t *testing.T) {
 	s.Debug("saved")
 	zapLevel := zap.NewAtomicLevelAt(zap.WarnLevel)
 	core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(&output), zapLevel)
-	z := zap.New(core, mtelzap.Wrap(t.Context(), app)).With(zap.String("app", "comments"))
+	z := zap.New(core, mtelzap.Wrap(app)).With(zap.String("app", "comments"))
 	z.Info("hidden zap")
 	z.Warn("delayed")
 	zapLevel.SetLevel(zap.InfoLevel)
@@ -142,7 +143,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 	emitter.Event(ctx, "item.created", mtel.Fields{"message": "item"})
 	logger.With("cache", "local").WithGroup("payload").WarnContext(ctx, "lookup", slog.Int("count", 2), "err", errors.New("missing"))
 	slog.NewLogLogger(handler, slog.LevelError).Print("legacy")
-	zap.New(mtelzap.New(ctx, emitter), zap.AddCaller()).Named("store").With(zap.String("event.name", "stock.adjusted")).Info("stored", zap.Int("quantity", 3))
+	zap.New(mtelzap.New(emitter), zap.AddCaller()).Named("store").With(mtelzap.Context(ctx), zap.String("event.name", "stock.adjusted")).Info("stored", zap.Int("quantity", 3))
 	at := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(emitter)))
 	transport = provider.Tracer("transport")
@@ -177,11 +178,12 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		scope := (<-records).ScopeLogs[0]
 		byScope[scope.Scope.Name] = append(byScope[scope.Scope.Name], scope.LogRecords...)
 	}
-	plain := append(byScope["monotelemetry"], byScope["store"]...)
-	spans := append(byScope["catalog"], byScope["library"]...)
-	if len(plain) != 4 || len(spans) != 3 {
+	if len(byScope["monotelemetry"]) != 4 || len(byScope["store"]) != 1 || len(byScope["catalog"]) != 1 || len(byScope["library"]) != 1 {
 		t.Fatal(byScope)
 	}
+	ordinary := byScope["monotelemetry"]
+	spans := []*logs.LogRecord{byScope["catalog"][0], ordinary[3], byScope["library"][0]}
+	plain := append(ordinary[:3:3], byScope["store"][0])
 	for i, name := range []string{"item.created", "log", "log", "stock.adjusted"} {
 		entry := plain[i]
 		attrs := values(entry.Attributes)
@@ -204,7 +206,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		case 1:
 			payload := values(body["payload"].GetKvlistValue().GetValues())
 			checkCapturedLog(t, entry, 13, "WARN", "lookup")
-			if body["cache"].GetStringValue() != "local" || payload["count"].GetIntValue() != 2 || payload["err"] != nil || attrs["exception.message"].GetStringValue() != "missing" {
+			if body["cache"].GetStringValue() != "local" || payload["count"].GetIntValue() != 2 || payload["err"].GetStringValue() != "missing" || attrs["exception.message"] != nil || attrs["source.error_path"] != nil {
 				t.Fatal(entry)
 			}
 		case 2:
@@ -213,7 +215,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		case 3:
-			checkCapturedLog(t, entry, 9, "info", "stored")
+			checkCapturedLog(t, entry, 9, "INFO", "stored")
 			if body["quantity"].GetIntValue() != 3 || body["logger"] != nil || body["event.name"] != nil {
 				t.Fatal(entry)
 			}
@@ -236,17 +238,32 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 		if inherited["trace_id"].GetStringValue() != contextTrace || inherited["span_id"].GetStringValue() != contextSpan {
 			t.Fatal(i, entry)
 		}
-		if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetStringValue() != name {
+		if i == 1 {
+			checkCapturedLog(t, entry, 9, "info", "reserved")
+		} else if entry.SeverityNumber != 0 || entry.SeverityText != "" || entry.Body.GetStringValue() != name {
 			t.Fatal(i, entry)
 		}
-		if entry.EventName != name || !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
+		if entry.EventName != name {
+			t.Fatal(i, entry)
+		}
+		if i < 2 {
+			if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
+				t.Fatal(i, entry)
+			}
+		} else if !bytes.Equal(entry.TraceId, nativeTrace[:]) || !bytes.Equal(entry.SpanId, nativeSpan[:]) || entry.Flags != 1 {
 			t.Fatal(i, entry)
 		}
 		if _, timed := body["duration_s"]; timed != (name == "span") {
 			t.Fatal(i, entry)
 		}
-		if i < 2 && (entry.TimeUnixNano != uint64(at.Add(time.Duration(i)*time.Second).UnixNano()) || inherited["product_id"].GetStringValue() != "P42") {
-			t.Fatal(i, entry)
+		if i < 2 {
+			want := at.Add(time.Second)
+			if name == "span" {
+				want = at.Add(2 * time.Second)
+			}
+			if entry.TimeUnixNano != uint64(want.UnixNano()) || inherited["product_id"].GetStringValue() != "P42" {
+				t.Fatal(i, entry)
+			}
 		}
 		switch i {
 		case 0:
@@ -260,7 +277,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 			if body["duration_s"].GetDoubleValue() != 2 || original["body.duration_s"].GetIntValue() != 42 {
 				t.Fatal(entry)
 			}
-			if body["trace_flags"] != nil || body["status"].GetStringValue() != "error" || body["status_message"].GetStringValue() != "shortage" || attrs["count"].GetIntValue() != 4 {
+			if body["trace_flags"].GetIntValue() != 1 || body["status"].GetStringValue() != "error" || body["status_message"].GetStringValue() != "shortage" || attrs["count"].GetIntValue() != 4 {
 				t.Fatal(entry)
 			}
 			links := body["links"].GetArrayValue().GetValues()
@@ -273,7 +290,7 @@ func TestNativeInstrumentationToCollector(t *testing.T) {
 				t.Fatal(entry)
 			}
 		case 1:
-			if attrs["level"].GetStringValue() != "info" || attrs["msg"].GetStringValue() != "reserved" || attrs["quantity"].GetIntValue() != 4 || attrs["message"].GetStringValue() != "item" || len(body) != 0 {
+			if body["quantity"].GetIntValue() != 4 || body["message"].GetStringValue() != "item" || attrs["source.component"].GetStringValue() != "catalog" {
 				t.Fatal(entry)
 			}
 		case 2:
@@ -318,7 +335,7 @@ func TestCapturedLogLevelsToCollector(t *testing.T) {
 		logger.Log(t.Context(), tc.level, "lookup")
 		check(tc.level.String(), tc.severity)
 	}
-	z := zap.New(mtelzap.New(t.Context(), emitter),
+	z := zap.New(mtelzap.New(emitter),
 		zap.WithPanicHook(zapcore.WriteThenGoexit),
 		zap.WithFatalHook(zapcore.WriteThenGoexit),
 	).With(zap.String("event.name", "cache.lookup"), zap.String("message", "custom"))
@@ -335,27 +352,99 @@ func TestCapturedLogLevelsToCollector(t *testing.T) {
 			z.Log(tc.level, "lookup")
 		}()
 		<-done
-		check(tc.level.String(), tc.severity)
+		check(tc.level.CapitalString(), tc.severity)
 	}
 }
 
-func TestDefaultLogNamesToCollector(t *testing.T) {
+func TestEquivalentLogsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)
-	emitter := mtel.New(nil, send)
+	emitter := mtel.New(nil, mtel.SinkFunc(func(ctx context.Context, record mtel.Record) {
+		if _, ok := record.Source["instrumentation"]; ok || record.Body["level"] != "WARN" || record.Body["msg"] != "retry" {
+			t.Fatal(record)
+		}
+		send.Emit(ctx, record)
+	}))
 	slog.New(mtelslog.New(emitter)).Warn("retry")
-	zap.New(mtelzap.New(t.Context(), emitter)).Warn("retry")
-	for _, level := range []string{"WARN", "warn"} {
+	zap.New(mtelzap.New(emitter)).Warn("retry")
+	emitter.Event(t.Context(), "log", mtel.Fields{"level": "WARN", "msg": "retry"})
+	for range 3 {
 		entry := (<-records).ScopeLogs[0].LogRecords[0]
 		if entry.EventName != "log" {
 			t.Fatal(entry)
 		}
-		checkCapturedLog(t, entry, 13, level, "retry")
+		checkCapturedLog(t, entry, 13, "WARN", "retry")
+	}
+}
+
+func TestExplicitEmptyValuesBlockLogDefaults(t *testing.T) {
+	var captured []mtel.Fields
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		captured = append(captured, r.Body)
+	}))
+	logger := slog.New(mtelslog.New(app))
+	inputs := []any{nil, false, int64(0), ""}
+	for _, value := range inputs {
+		logger.Warn("retry", "level", value, "msg", value)
+	}
+	if len(captured) != len(inputs) {
+		t.Fatal(captured)
+	}
+	for i, body := range captured {
+		level, hasLevel := body["level"]
+		msg, hasMsg := body["msg"]
+		if len(body) != 2 || !hasLevel || !hasMsg || level != inputs[i] || msg != inputs[i] {
+			t.Fatal(body)
+		}
+	}
+}
+
+func TestCapturedLogSurvivesJSON(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	sink := httpSink(t, endpoint)
+	var saved []byte
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved = data
+	}))
+	slog.New(mtelslog.New(app)).Warn("retry", "level", false, "log.level", 0, "msg", "client", "error", io.EOF, "cause", context.DeadlineExceeded)
+	var replay mtel.Record
+	if err := json.Unmarshal(saved, &replay); err != nil {
+		t.Fatal(err)
+	}
+	sink.Emit(t.Context(), replay)
+	row := (<-records).ScopeLogs[0].LogRecords[0]
+	attrs := values(row.Attributes)
+	body := groupFields(attrs, "body")
+	if _, ok := replay.Source["error_path"]; ok {
+		t.Fatal(replay)
+	}
+	if _, ok := replay.Source["instrumentation"]; ok || len(replay.Body) != 6 {
+		t.Fatal(replay)
+	}
+	if attrs["exception.type"].GetStringValue() != "*errors.errorString" || body["cause"].GetStringValue() != context.DeadlineExceeded.Error() {
+		t.Fatal(row)
+	}
+	if row.SeverityText != "" || row.SeverityNumber != 0 || row.Body.GetStringValue() != "client" || attrs["exception.message"].GetStringValue() != "EOF" {
+		t.Fatal(row)
+	}
+	if body["level"] == nil || body["level"].GetBoolValue() || body["log.level"] == nil || body["log.level"].GetDoubleValue() != 0 || body["msg"] != nil {
+		t.Fatal(row)
+	}
+	delete(replay.Body, "level")
+	replay.Body["msg"] = "edited"
+	sink.Emit(t.Context(), replay)
+	edited := (<-records).ScopeLogs[0].LogRecords[0]
+	if edited.SeverityText != "" || edited.SeverityNumber != 0 || edited.Body.GetStringValue() != "edited" {
+		t.Fatal(edited)
 	}
 
 }
 
-func TestErrorProvenanceToCollector(t *testing.T) {
+func TestErrorFieldsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	processor := sdklog.NewBatchProcessor(httpExporter(t, endpoint))
 	batch := opentelemetry.NewSinkFromProcessor(processor)
@@ -370,7 +459,7 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 	ctx := trace.ContextWithSpanContext(business, trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: 0x81}))
 	logger := slog.New(mtelslog.New(emitter))
 	logger.WithGroup("payload").InfoContext(ctx, "handled", slog.Any("cause", errors.New("private")))
-	zap.New(mtelzap.New(ctx, emitter), zap.AddStacktrace(zap.ErrorLevel)).Named("cache").With(zap.Error(io.EOF)).Error("read", zap.String("error_type", "business"))
+	zap.New(mtelzap.New(emitter), zap.AddStacktrace(zap.ErrorLevel)).Named("cache").With(mtelzap.Context(ctx), zap.Error(io.EOF)).Error("read", zap.String("error_type", "business"))
 	logger.ErrorContext(ctx, "not an exception", "err", "timeout", "error.type", "domain", "error_type", "business", "exception.type", "custom", "http.method", "VERIFY")
 	emitter.Event(business, "exception", mtel.Fields{"error.type": "domain", "error_type": "business", "exception.type": "custom", "trace_id": traceID.String(), "span_id": spanID.String()})
 	if err := processor.Shutdown(t.Context()); err != nil {
@@ -396,27 +485,25 @@ func TestErrorProvenanceToCollector(t *testing.T) {
 		if attrs["error.type"] != nil || attrs["http.method"] != nil || inherited["trace_id"].GetStringValue() != "order-id" || inherited["span_id"].GetStringValue() != "stage-id" {
 			t.Fatal(entry)
 		}
-		if i < 3 && (!bytes.Equal(entry.TraceId, traceID[:]) || !bytes.Equal(entry.SpanId, spanID[:]) || entry.Flags != 0x81) {
+		if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0 {
 			t.Fatal(entry)
 		}
 		switch i {
 		case 0:
-			if attrs["exception.message"].GetStringValue() != "filtered" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || body["error_type"] != nil || body["payload"] != nil {
+			payload := values(body["payload"].GetKvlistValue().GetValues())
+			if payload["cause"].GetStringValue() != "filtered" || body["error_type"].GetStringValue() != "*errors.errorString" || attrs["exception.message"] != nil || attrs["exception.type"] != nil {
 				t.Fatal(entry)
 			}
 		case 1:
 
-			if body["error_type"].GetStringValue() != "business" || body["exception_type"] != nil {
+			if body["error_type"] != nil || body["exception_type"] != nil {
 				t.Fatal(entry)
 			}
-			if scope.Scope.Name != "cache" || attrs["exception.message"].GetStringValue() != "EOF" || body["error"] != nil || body["logger"] != nil || body["stacktrace"] != nil || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.stacktrace"].GetStringValue() == "" {
+			if scope.Scope.Name != "cache" || attrs["exception.message"].GetStringValue() != "EOF" || body["error"] != nil || body["logger"] != nil || body["stacktrace"] != nil || attrs["exception.type"].GetStringValue() != "business" || attrs["exception.stacktrace"].GetStringValue() == "" {
 				t.Fatal(scope)
 			}
 		default:
 			if attrs["exception.type"] != nil || attrs["exception.message"] != nil || body["error.type"].GetStringValue() != "domain" || body["exception.type"].GetStringValue() != "custom" {
-				t.Fatal(entry)
-			}
-			if i == 3 && (len(entry.TraceId) != 0 || len(entry.SpanId) != 0 || entry.Flags != 0) {
 				t.Fatal(entry)
 			}
 		}
@@ -473,32 +560,40 @@ func TestNativeSpanMetadataToCollector(t *testing.T) {
 	for _, name := range []string{"span", "exception", "query.result"} {
 		res := <-records
 		origin := values(res.Resource.Attributes)
-		if res.SchemaUrl != "https://example.org/resource" || origin["service.name"].GetStringValue() != "native" || origin["process.pid"].GetIntValue() != 7 || origin["cloud.region"].GetStringValue() != "east" {
-			t.Fatal(res)
-		}
 		scope := res.ScopeLogs[0]
-		if scope.Scope.Name != "db.driver" || scope.Scope.Version != "2.1" || scope.SchemaUrl != "https://example.org/scope" || values(scope.Scope.Attributes)["driver"].GetStringValue() != "sql" {
-			t.Fatal(scope)
-		}
 		entry := scope.LogRecords[0]
 		attrs := values(entry.Attributes)
 		body := groupFields(attrs, "body")
-		if local := groupFields(attrs, "source"); len(local) != 1 || local["service"].GetStringValue() != "local" {
-			t.Fatal(entry)
+		local := groupFields(attrs, "source")
+		if origin["cloud.region"].GetStringValue() != "east" {
+			t.Fatal(res)
+		}
+		if name == "span" {
+			if res.SchemaUrl != "https://example.org/resource" || origin["service.name"].GetStringValue() != "native" || origin["process.pid"].GetIntValue() != 7 {
+				t.Fatal(res)
+			}
+			if scope.Scope.Name != "db.driver" || scope.Scope.Version != "2.1" || scope.SchemaUrl != "https://example.org/scope" || values(scope.Scope.Attributes)["driver"].GetStringValue() != "sql" {
+				t.Fatal(scope)
+			}
+			if len(local) != 1 || local["service"].GetStringValue() != "local" {
+				t.Fatal(entry)
+			}
+		} else if scope.Scope.Name != "monotelemetry" || origin["service.name"].GetStringValue() != "local" || local["component"].GetStringValue() != "db.driver" || local["trace_flags"] != nil {
+			t.Fatal(res)
 		}
 		if entry.EventName != name || entry.ObservedTimeUnixNano == 0 || entry.Flags != uint32(span.SpanContext().TraceFlags()) || entry.SeverityNumber != 0 {
 			t.Fatal(entry)
 		}
 		switch name {
 		case "exception":
-			if attrs["exception.message"].GetStringValue() != "filtered" || attrs["exception.stacktrace"].GetStringValue() == "" || attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["error.type"] != nil {
+			if body["exception.message"].GetStringValue() != "filtered" || body["exception.stacktrace"].GetStringValue() == "" || body["exception.type"].GetStringValue() != "*errors.errorString" || attrs["error.type"] != nil {
 				t.Fatal(entry)
 			}
 		case "query.result":
-			if !attrs["db.hit"].GetBoolValue() || attrs["http.response.status_code"].GetIntValue() != 200 || !bytes.Equal(attrs["db.token"].GetBytesValue(), []byte{1, 2}) {
+			if !body["db.hit"].GetBoolValue() || body["http.response.status_code"].GetIntValue() != 200 || body["db.token"].GetStringValue() != "AQI=" {
 				t.Fatal(entry)
 			}
-			if attrs["dropped_attributes_count"].GetIntValue() != 1 || body["dropped_attributes_count"].GetIntValue() != 7 || entry.DroppedAttributesCount != 0 {
+			if local["dropped_attributes_count"].GetIntValue() != 1 || body["dropped_attributes_count"].GetIntValue() != 7 || entry.DroppedAttributesCount != 0 {
 				t.Fatal(entry)
 			}
 		case "span":
@@ -533,6 +628,9 @@ func TestConfiguredSourceWinsOverCallsite(t *testing.T) {
 			t.Fatal(log)
 		}
 		if log.EventName == "file.saved" && attrs["body.component"].GetStringValue() != "payload" {
+			t.Fatal(log)
+		}
+		if log.EventName == "log" && !strings.HasSuffix(attrs["code.function.name"].GetStringValue(), ".TestConfiguredSourceWinsOverCallsite") {
 			t.Fatal(log)
 		}
 	}
@@ -637,7 +735,7 @@ func TestSharedZapContextsToCollector(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	sink := httpSink(t, endpoint)
 	emitter := mtel.New(nil, sink)
-	logger := zap.New(mtelzap.New(t.Context(), emitter))
+	logger := zap.New(mtelzap.New(emitter))
 	request := func(id string, n byte) context.Context {
 		sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{n}, SpanID: trace.SpanID{n}, TraceFlags: 1})
 		ctx := trace.ContextWithSpanContext(t.Context(), sc)
@@ -697,17 +795,17 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 			}
 		}
 		if r.Body["remove"] == true {
-			delete(r.Body, "cause")
+			delete(r.Body, "error")
 		}
 		sink.Emit(ctx, r)
 	}))
 	logger := slog.New(mtelslog.New(emitter))
 	for _, msg := range []string{"keep", "remove"} {
-		logger.ErrorContext(t.Context(), msg, "remove", msg == "remove", "cause", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
+		logger.ErrorContext(t.Context(), msg, "remove", msg == "remove", "error", io.EOF, "error_type", "business", "exception_type", "custom", "msg", "note", "level", "user")
 	}
-	input := mtel.Fields{"cause": io.EOF, "error_type": "business", "exception_type": "custom"}
+	input := mtel.Fields{"error": io.EOF, "error_type": "business", "exception_type": "custom"}
 	emitter.Event(t.Context(), "document.read", input)
-	if len(records) != 3 || input["cause"] != io.EOF {
+	if len(records) != 3 || input["error"] != io.EOF {
 		t.Fatal(len(records), input)
 	}
 	for i := range 3 {
@@ -718,24 +816,20 @@ func TestErrorFieldCollisionsToCollector(t *testing.T) {
 			t.Fatal(row)
 		}
 		if i < 2 {
-
-			if body["error_type"].GetStringValue() != "business" || body["msg"].GetStringValue() != "note" || body["level"].GetStringValue() != "user" {
+			if row.SeverityNumber != 0 || row.SeverityText != "" || row.Body.GetStringValue() != "note" || body["level"].GetStringValue() != "user" {
 				t.Fatal(row)
 			}
-		} else if body["error_type"].GetStringValue() != "business" || body["extra"] != nil {
-			t.Fatal(row)
 		}
-		if i == 0 {
-			if body["error_type"].GetStringValue() != "business" || row.Body.GetStringValue() != "keep" || row.SeverityText != "ERROR" {
+		if i != 1 {
+			if attrs["exception.type"].GetStringValue() != "business" || attrs["exception.message"].GetStringValue() != "EOF" || body["error_type"] != nil {
 				t.Fatal(row)
 			}
-			if attrs["exception.type"].GetStringValue() != "*errors.errorString" || attrs["exception.message"].GetStringValue() != "EOF" {
-				t.Fatal(row)
-			}
+		} else if body["error_type"].GetStringValue() != "business" {
+			t.Fatal(row)
 		} else if attrs["exception.type"] != nil || attrs["exception.message"] != nil {
 			t.Fatal(row)
 		}
-		if i == 2 && (body["cause"].GetStringValue() != "EOF" || row.SeverityNumber != 0) {
+		if i == 2 && (body["error"] != nil || row.SeverityNumber != 0) {
 			t.Fatal(row)
 		}
 	}
@@ -750,18 +844,18 @@ func TestZapConflictingKeysToCollector(t *testing.T) {
 		}
 		send.Emit(ctx, r)
 	}))
-	logger := zap.New(mtelzap.New(t.Context(), app), zap.AddStacktrace(zap.ErrorLevel)).Named("worker")
+	logger := zap.New(mtelzap.New(app), zap.AddStacktrace(zap.ErrorLevel)).Named("worker")
 	logger.Error("read", zap.NamedError("msg", io.EOF), zap.String("logger", "field"), zap.String("stacktrace", "app"), zap.String("extra", "original"))
 	scope := (<-records).ScopeLogs[0]
 	record := scope.LogRecords[0]
-	checkCapturedLog(t, record, 17, "error", "read")
+	checkCapturedLog(t, record, 17, "ERROR", "EOF")
 	attrs := values(record.Attributes)
 	body := groupFields(attrs, "body")
 
-	if scope.Scope.Name != "worker" || attrs["exception.message"].GetStringValue() != "EOF" || !strings.Contains(attrs["exception.stacktrace"].GetStringValue(), "TestZapConflictingKeysToCollector") {
+	if scope.Scope.Name != "field" || attrs["exception.message"] != nil || attrs["exception.stacktrace"] != nil {
 		t.Fatal(scope)
 	}
-	if len(body) != 3 || body["logger"].GetStringValue() != "field" || body["stacktrace"].GetStringValue() != "app" || body["extra"].GetStringValue() != "original" {
+	if body["stacktrace"].GetStringValue() != "app" || body["extra"].GetStringValue() != "original" {
 		t.Fatal(record)
 	}
 }
@@ -781,6 +875,89 @@ func TestFlushDrainsProcessorAndKeepsItOpen(t *testing.T) {
 			}
 		default:
 			t.Fatal("processor still has pending records")
+		}
+	}
+}
+
+func TestReplayUsesOnlyCapturedSpanFields(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	var events []mtel.Record
+	app := mtel.New(nil, mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		events = append(events, r)
+	}))
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(opentelemetry.NewSpanProcessor(app)))
+	defer provider.Shutdown(context.Background())
+	tracer := provider.Tracer("store", trace.WithInstrumentationVersion("1.0"))
+	_, original := tracer.Start(t.Context(), "save")
+	original.AddEvent("read")
+	original.End()
+	if len(events) != 2 {
+		t.Fatal(events)
+	}
+	ctx, other := tracer.Start(t.Context(), "replay")
+	defer other.End()
+	sink := mtel.MapSink(opentelemetry.SpanContextSink(httpSink(t, endpoint)), func(_ context.Context, r mtel.Record) mtel.Record {
+		r.Source["component"] = "edited"
+		r.Body["count"] = uint64(42)
+		r.Body["offset"] = int32(-2)
+		return r
+	})
+	for _, event := range events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r mtel.Record
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatal(err)
+		}
+		sink.Emit(ctx, r)
+		group := (<-records).ScopeLogs[0]
+		entry := group.LogRecords[0]
+		id := original.SpanContext().SpanID()
+		if !bytes.Equal(entry.SpanId, id[:]) {
+			t.Fatal(group)
+		}
+		attrs := values(entry.Attributes)
+		if event.Name == "span" {
+			if group.Scope.Name != "edited" || group.Scope.Version != "1.0" || entry.Flags != uint32(original.SpanContext().TraceFlags()) {
+				t.Fatal(group)
+			}
+		} else if _, ok := event.Source["trace_flags"]; ok || group.Scope.Name != "monotelemetry" || attrs["source.component"].GetStringValue() != "edited" || entry.Flags != 0 {
+			t.Fatal(group)
+		}
+		if attrs["body.count"].GetIntValue() != 42 || attrs["body.offset"].GetIntValue() != -2 {
+			t.Fatal(entry)
+		}
+		delete(r.Context, "span_id")
+		sink.Emit(ctx, r)
+		entry = (<-records).ScopeLogs[0].LogRecords[0]
+		if len(entry.TraceId) != 0 || len(entry.SpanId) != 0 {
+			t.Fatal(entry)
+		}
+	}
+}
+
+func TestExportUsesIDsAsAPairRegardlessOfSourceFlags(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	sink := httpSink(t, endpoint)
+	active := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: 1})
+	ctx := trace.ContextWithSpanContext(t.Context(), active)
+	for _, fields := range []map[string]string{
+		nil, {"trace_id": active.TraceID().String()}, {"trace_id": active.TraceID().String(), "span_id": "0000000000000000"},
+	} {
+		sink.Emit(ctx, mtel.Record{Name: "read", Body: mtel.Fields{"rows": 4}, Source: mtel.Fields{"trace_flags": 0}, Context: fields})
+		entry := (<-records).ScopeLogs[0].LogRecords[0]
+		attrs := values(entry.Attributes)
+		if attrs["source.trace_flags"] == nil || attrs["body.rows"].GetIntValue() != 4 {
+			t.Fatal(entry)
+		}
+		if fields == nil {
+			if entry.Flags != 1 || len(entry.SpanId) == 0 || len(entry.TraceId) == 0 {
+				t.Fatal(entry)
+			}
+		} else if entry.Flags != 0 || len(entry.SpanId) != 0 || len(entry.TraceId) != 0 || attrs["context.trace_id"] == nil {
+			t.Fatal(entry)
 		}
 	}
 }

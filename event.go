@@ -9,9 +9,11 @@ import (
 	"maps"
 	"reflect"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"go.monotelemetry.io/mtel/internal/baggage"
 	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
@@ -32,28 +34,22 @@ type Record struct {
 	Context map[string]string `json:"context"`
 }
 
-// AddContext fills a missing, non-empty key without changing the original context map.
-func (r *Record) AddContext(key, value string) {
-	if _, exists := r.Context[key]; key == "" || exists {
-		return
-	}
-	fields := make(map[string]string, len(r.Context)+1)
-	maps.Copy(fields, r.Context)
-	fields[key] = value
-	r.Context = fields
-}
-
 // Emitter combines source defaults with a destination. Use New for an independent emitter.
 type Emitter struct {
 	source Fields
 	sink   Sink
+	closed *atomic.Bool
 }
 
 var current atomic.Pointer[Emitter]
+var install sync.Once
 
 // Init installs a process default with a service source field. It returns an error if the sink is nil or a default already exists.
 func Init(service string, sink Sink) error {
-	return SetDefault(New(Fields{"service": service}, sink))
+	if sink == nil {
+		return errors.New("mtel: default emitter requires a sink")
+	}
+	return setDefault(func() *Emitter { return New(Fields{"service": service}, sink) })
 }
 
 // Default returns the process emitter, or nil before initialization.
@@ -69,7 +65,16 @@ func SetDefault(e *Emitter) error {
 	if e.sink == nil {
 		return errors.New("mtel: default emitter requires a sink")
 	}
-	if !current.CompareAndSwap(nil, e) {
+	return setDefault(func() *Emitter { return e })
+}
+
+func setDefault(create func() *Emitter) error {
+	installed := false
+	install.Do(func() {
+		current.Store(create())
+		installed = true
+	})
+	if !installed {
 		return errors.New("mtel: default emitter already initialized")
 	}
 	return nil
@@ -77,7 +82,12 @@ func SetDefault(e *Emitter) error {
 
 // New creates an emitter without installing it as the default. It copies the top level of source.
 func New(source Fields, sink Sink) *Emitter {
-	return &Emitter{source: maps.Clone(source), sink: sink}
+	eachSink(sink, func(s Sink) {
+		if owners := bridge.OwnersOf(s); owners != nil {
+			owners.Add(1)
+		}
+	})
+	return &Emitter{source: maps.Clone(source), sink: sink, closed: new(atomic.Bool)}
 }
 
 type emitterKey struct{}
@@ -100,7 +110,7 @@ func With(ctx context.Context, key, value string) context.Context {
 	if key == "" {
 		return ctx
 	}
-	b := bridge.Fields(ctx)
+	b := baggage.Fields(ctx)
 	b.Values = maps.Clone(b.Values)
 	if b.Values == nil {
 		b.Values = make(map[string]string, 1)
@@ -110,12 +120,12 @@ func With(ctx context.Context, key, value string) context.Context {
 		b.Metadata = maps.Clone(b.Metadata)
 		delete(b.Metadata, key)
 	}
-	return context.WithValue(ctx, bridge.FieldsKey{}, b)
+	return context.WithValue(ctx, baggage.Key{}, b)
 }
 
 // Get looks up a shared field. The boolean distinguishes an empty value from an absent key.
 func Get(ctx context.Context, key string) (string, bool) {
-	v, ok := bridge.Fields(ctx).Values[key]
+	v, ok := baggage.Fields(ctx).Values[key]
 	return v, ok
 }
 
@@ -130,7 +140,7 @@ func (e *Emitter) Event(ctx context.Context, name string, body Fields) {
 }
 
 func (e *Emitter) selectSink(ctx context.Context, name string) Sink {
-	if e == nil || e.sink == nil || ctx.Value(bridge.Suppress{}) != nil {
+	if e == nil || e.sink == nil || e.closed.Load() || ctx.Value(bridge.Suppress{}) != nil {
 		return nil
 	}
 	return selectSink(e.sink, name)
@@ -143,7 +153,7 @@ func (e *Emitter) emit(ctx context.Context, name string, body Fields) {
 	}
 	var pcs [1]uintptr
 	runtime.Callers(3, pcs[:])
-	ctx, source := bridge.Caller(ctx, pcs[0])
+	source, _ := bridge.Caller(pcs[0])
 	var copied bool
 	for key, item := range body {
 		switch v := item.(type) {
@@ -169,7 +179,7 @@ func (e *Emitter) Capture(ctx context.Context, r Record) {
 	if sink == nil {
 		return
 	}
-	generated := ctx.Value(bridge.LogKey{}) != nil || ctx.Value(bridge.SpanKey{}) != nil
+	generated := ctx.Value(bridge.Generated{}) != nil
 	e.capture(ctx, sink, r, generated)
 }
 
@@ -186,7 +196,7 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 	maps.Copy(source, defaults)
 	maps.Copy(source, explicit)
 	r.Source = source
-	meta := bridge.Fields(ctx).Values
+	meta := baggage.Fields(ctx).Values
 	inherited := make(map[string]string, len(meta)+len(r.Context))
 	maps.Copy(inherited, meta)
 	for key, value := range r.Context {
@@ -195,9 +205,6 @@ func (e *Emitter) capture(ctx context.Context, sink Sink, r Record, generated bo
 		}
 	}
 	r.Context = inherited
-	if correlate := bridge.Correlate.Load(); correlate != nil && ctx.Value(bridge.SpanKey{}) == nil && ctx.Value(bridge.LogKey{}) == nil {
-		r.Context = (*correlate)(ctx, e, inherited)
-	}
 	if r.Body == nil {
 		r.Body = Fields{}
 	}

@@ -7,10 +7,16 @@ import (
 	"slices"
 
 	"go.monotelemetry.io/mtel/internal/bridge"
-	"go.monotelemetry.io/mtel/propagation"
 )
 
-// Sink receives records from an emitter. Implementations may also provide Flush and Shutdown methods taking a context.Context.
+// Sink receives records from an emitter. An optional Enabled(string) bool checks names
+// before building records. Optional Flush and Shutdown methods take context.Context
+// and return either nothing or an error. The emitter reports delivery errors to standard error.
+//
+// Use MapSink or a filter to customize an existing destination. Each emitter calls
+// Shutdown on its custom sinks, even when another emitter uses the same instance.
+// For a shared custom writer, implement Flush and let the caller close the writer
+// after all emitters stop. Built-in database sinks track their emitters automatically.
 type Sink interface {
 	// Emit delivers one record. Treat the fields as read-only and copy any data retained after the call.
 	Emit(context.Context, Record)
@@ -141,19 +147,6 @@ func cloneValue(v reflect.Value, copies map[containerID]reflect.Value) reflect.V
 	}
 }
 
-// TraceIDSink adds the forwarded W3C trace ID when both trace_id and span_id are absent from the record context.
-func TraceIDSink(next Sink) Sink {
-	return MapSink(next, func(ctx context.Context, r Record) Record {
-		if _, ok := r.Context["span_id"]; ok {
-			return r
-		}
-		if id := propagation.TraceID(ctx); id != "" {
-			r.AddContext("trace_id", id)
-		}
-		return r
-	})
-}
-
 type mapSink struct {
 	Sink
 	transform func(context.Context, Record) Record
@@ -206,20 +199,59 @@ func (s eventFilter) Emit(ctx context.Context, r Record) {
 }
 
 // Flush asks sinks to finish pending deliveries while keeping them available for new events.
-func (e *Emitter) Flush(ctx context.Context) {
-	e.finish(ctx, false)
+// It returns ctx.Err() if the context ends before the call returns.
+func (e *Emitter) Flush(ctx context.Context) error {
+	return e.finish(ctx, false)
 }
 
-// Shutdown asks sinks to drain and stop, falling back to Flush for sinks without Shutdown. Call it before closing downstream clients.
-func (e *Emitter) Shutdown(ctx context.Context) {
-	e.finish(ctx, true)
+// Shutdown stops this emitter and drains its sinks. The last emitter using a database sink stops the writer. Call it before closing downstream clients.
+// If the call returns ctx.Err(), wait again with a fresh context before closing the client.
+func (e *Emitter) Shutdown(ctx context.Context) error {
+	return e.finish(ctx, true)
 }
 
-func (e *Emitter) finish(ctx context.Context, shutdown bool) {
+func (e *Emitter) finish(ctx context.Context, shutdown bool) error {
 	if e == nil || e.sink == nil {
-		return
+		return nil
 	}
 	ctx = context.WithValue(ctx, bridge.Suppress{}, true)
+	first := shutdown && !e.closed.Swap(true)
+	eachSink(e.sink, func(s Sink) {
+		stop := shutdown
+		if shutdown {
+			if owners := bridge.OwnersOf(s); owners != nil {
+				if first {
+					stop = owners.Add(-1) == 0
+				} else {
+					stop = owners.Load() == 0
+				}
+			}
+		}
+		if stop {
+			switch closer := s.(type) {
+			case interface{ Shutdown(context.Context) }:
+				closer.Shutdown(ctx)
+				return
+			case interface{ Shutdown(context.Context) error }:
+				if err := closer.Shutdown(ctx); err != nil && err != ctx.Err() {
+					bridge.Warn("sink shutdown failed")
+				}
+				return
+			}
+		}
+		switch flusher := s.(type) {
+		case interface{ Flush(context.Context) }:
+			flusher.Flush(ctx)
+		case interface{ Flush(context.Context) error }:
+			if err := flusher.Flush(ctx); err != nil && err != ctx.Err() {
+				bridge.Warn("sink flush failed")
+			}
+		}
+	})
+	return ctx.Err()
+}
+
+func eachSink(root Sink, f func(Sink)) {
 	seen := make(map[Sink]bool)
 	var visit func(Sink)
 	visit = func(s Sink) {
@@ -239,32 +271,13 @@ func (e *Emitter) finish(ctx context.Context, shutdown bool) {
 			visit(sink.Sink)
 			return
 		}
-		if reflect.ValueOf(s).Kind() == reflect.Pointer {
-			if seen[s] {
+		if v := reflect.ValueOf(s); v.Kind() == reflect.Pointer {
+			if v.IsNil() || seen[s] {
 				return
 			}
 			seen[s] = true
 		}
-		if shutdown {
-			switch closer := s.(type) {
-			case interface{ Shutdown(context.Context) }:
-				closer.Shutdown(ctx)
-				return
-			case interface{ Shutdown(context.Context) error }:
-				if closer.Shutdown(ctx) != nil {
-					bridge.Warn("sink shutdown failed")
-				}
-				return
-			}
-		}
-		switch flusher := s.(type) {
-		case interface{ Flush(context.Context) }:
-			flusher.Flush(ctx)
-		case interface{ Flush(context.Context) error }:
-			if flusher.Flush(ctx) != nil {
-				bridge.Warn("sink flush failed")
-			}
-		}
+		f(s)
 	}
-	visit(e.sink)
+	visit(root)
 }

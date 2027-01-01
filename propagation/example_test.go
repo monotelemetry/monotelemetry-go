@@ -8,17 +8,15 @@ import (
 	"go.monotelemetry.io/mtel/propagation"
 )
 
-func ExamplePropagator_Inject() {
+func ExampleInject() {
 	ctx := mtel.With(context.Background(), "file_id", "F42")
-	p := propagation.Propagator{}
-	fmt.Println(p.Inject(ctx, nil))
+	fmt.Println(propagation.Inject(ctx, nil))
 	// Output: file_id=F42
 }
 
-func ExamplePropagator_Extract() {
+func ExampleExtract() {
 	ctx := mtel.With(context.Background(), "file_id", "F42")
-	p := propagation.Propagator{}
-	ctx = p.Extract(ctx, []string{"file_id=F99,project_id=P7"})
+	ctx = propagation.Extract(ctx, []string{"file_id=F99,project_id=P7"})
 	fmt.Println(mtel.Get(ctx, "file_id"))
 	fmt.Println(mtel.Get(ctx, "project_id"))
 	// Output:
@@ -26,24 +24,18 @@ func ExamplePropagator_Extract() {
 	// P7 true
 }
 
-func ExamplePropagator_ExtractTrace() {
-	p := propagation.Propagator{}
+func ExampleExtractTrace() {
 	parents := []string{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
-	ctx := p.ExtractTrace(context.Background(), parents, nil)
-	fmt.Println(propagation.TraceID(ctx))
-	// Output: 4bf92f3577b34da6a3ce929d0e0e4736
+	ctx := propagation.ExtractTrace(context.Background(), parents, nil)
+	parent, _ := propagation.InjectTrace(ctx)
+	fmt.Println(parent == parents[0])
+	// Output: true
 }
 
-func ExamplePropagator_InjectTrace() {
-	p := propagation.Propagator{}
+func ExampleInjectTrace() {
 	parents := []string{"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
-	ctx := p.ExtractTrace(context.Background(), parents, nil)
-	parent, state := p.InjectTrace(ctx)
+	ctx := propagation.ExtractTrace(context.Background(), parents, nil)
+	parent, state := propagation.InjectTrace(ctx)
 	fmt.Println(parent != "", state == "")
 	// Output: true true
-}
-
-func ExampleTraceID() {
-	fmt.Println(propagation.TraceID(context.Background()) == "")
-	// Output: true
 }

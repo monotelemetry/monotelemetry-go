@@ -10,6 +10,7 @@ import (
 	"go.monotelemetry.io/mtel/integration/testdata/comments"
 	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/propagation"
+	"go.monotelemetry.io/mtel/tracecontext"
 )
 
 func TestLibraryUsesApplicationEmitter(t *testing.T) {
@@ -20,14 +21,14 @@ func TestLibraryUsesApplicationEmitter(t *testing.T) {
 	comments.Post(ctx, "before")
 
 	var records []mtel.Record
-	sink := mtel.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+	sink := tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
 		records = append(records, r)
 	}))
 	if err := mtel.SetDefault(mtel.New(mtel.Fields{"service": "api"}, sink)); err != nil {
 		t.Fatal(err)
 	}
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	ctx = propagation.Propagator{}.ExtractTrace(ctx, []string{parent}, nil)
+	ctx = propagation.ExtractTrace(ctx, []string{parent}, nil)
 	local := mtel.WithEmitter(ctx, mtel.New(mtel.Fields{"service": "job"}, sink))
 	comments.Post(local, "C1")
 	comments.Post(ctx, "C2")
@@ -58,7 +59,7 @@ func (g *gated) Enabled(name string) bool { return name == "file.uploaded" }
 func TestOptionalSinkFiltering(t *testing.T) {
 	var all collector
 	var uploads gated
-	app := mtel.New(nil, mtel.MultiSink(&all, mtel.TraceIDSink(&uploads)))
+	app := mtel.New(nil, mtel.MultiSink(&all, tracecontext.TraceIDSink(&uploads)))
 	app.Event(t.Context(), "file.uploaded", nil)
 	app.Event(t.Context(), "file.indexed", nil)
 	if !slices.Equal(all.names, []string{"file.uploaded", "file.indexed"}) || !slices.Equal(uploads.names, []string{"file.uploaded"}) {

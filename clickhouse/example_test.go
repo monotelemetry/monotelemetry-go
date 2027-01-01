@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/clickhouse"
 )
 
@@ -31,7 +32,7 @@ func ExampleNew() {
 
 func ExampleNewWithQueue() {
 	record := func(client clickhouse.Client) error {
-		sink, err := clickhouse.NewWithQueue(client, "telemetry.events", clickhouse.QueueConfig{MaxQueueSize: 1024})
+		sink, err := clickhouse.NewWithQueue(client, "telemetry.events", batch.QueueConfig{MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

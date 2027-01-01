@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"context"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -9,47 +8,13 @@ import (
 	"sync/atomic"
 )
 
-type SpanFields func(context.Context, any, map[string]string) map[string]string
-
-var Correlate atomic.Pointer[SpanFields]
-
 type Suppress struct{}
-type FieldsKey struct{}
-type FunctionKey struct{}
-type LogKey struct{}
-type SpanKey struct{}
 
-type Bindings struct {
-	Values   map[string]string
-	Metadata map[string]string
-}
+type Generated struct{}
 
-func Fields(ctx context.Context) Bindings {
-	b, _ := ctx.Value(FieldsKey{}).(Bindings)
-	return b
-}
-
-type Log struct {
-	Overrides map[string]string
-	Named     bool
-	ErrorPath []string
-	Stack     bool
-}
-
-type Span struct {
-	Scope             string
-	Version           string
-	ScopeSchema       string
-	ScopeAttributes   map[string]any
-	ResourceSchema    string
-	Resource          map[string]any
-	Event             bool
-	DroppedAttributes int
-}
-
-func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]any) {
+func Caller(pc uintptr) (map[string]any, string) {
 	if pc == 0 {
-		return ctx, nil
+		return nil, ""
 	}
 	source := make(map[string]any, 2)
 	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
@@ -59,7 +24,19 @@ func Caller(ctx context.Context, pc uintptr) (context.Context, map[string]any) {
 	if path := frame.Function; path != "" {
 		pkg, _, _ := strings.Cut(path[strings.LastIndexByte(path, '/')+1:], ".")
 		source["component"] = pkg
-		ctx = context.WithValue(ctx, FunctionKey{}, path)
 	}
-	return ctx, source
+	return source, frame.Function
+}
+
+type Owners struct {
+	count atomic.Int64
+}
+
+func (o *Owners) owners() *atomic.Int64 { return &o.count }
+
+func OwnersOf(s any) *atomic.Int64 {
+	if w, ok := s.(interface{ owners() *atomic.Int64 }); ok {
+		return w.owners()
+	}
+	return nil
 }

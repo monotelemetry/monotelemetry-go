@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
@@ -24,14 +25,10 @@ func (b Batch) NDJSON() []byte {
 	return data.Bytes()
 }
 
-type QueueConfig struct {
-	// MaxQueueSize bounds the number of queued events.
-	MaxQueueSize int
-	// MaxBufferedBytes limits the bytes held for pending writes.
-	MaxBufferedBytes int
-}
+type owners = bridge.Owners
 
-type Sink struct {
+type sink struct {
+	owners
 	backend  string
 	validate func([]byte) string
 	queue    chan []byte
@@ -43,7 +40,7 @@ type Sink struct {
 	maxBytes int
 }
 
-func New(backend string, config QueueConfig, write func(context.Context, Batch) error) (*Sink, error) {
+func New(backend string, config batch.QueueConfig, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
 	if config.MaxQueueSize < 0 || config.MaxBufferedBytes < 0 {
 		return nil, errors.New("mtel: negative queue limit")
 	}
@@ -53,7 +50,8 @@ func New(backend string, config QueueConfig, write func(context.Context, Batch) 
 	if config.MaxBufferedBytes == 0 {
 		config.MaxBufferedBytes = 16 << 20
 	}
-	s := &Sink{
+	s := &sink{
+		validate: validate,
 		backend:  backend,
 		queue:    make(chan []byte, config.MaxQueueSize),
 		maxBytes: config.MaxBufferedBytes,
@@ -67,7 +65,7 @@ func New(backend string, config QueueConfig, write func(context.Context, Batch) 
 const targetBatchBytes = 4 << 20
 
 // Emit queues a JSON record without waiting for the database. A full queue drops the new record.
-func (s *Sink) Emit(_ context.Context, r mtel.Record) {
+func (s *sink) Emit(_ context.Context, r mtel.Record) {
 	if r.Time.IsZero() {
 		r.Time = time.Now()
 	}
@@ -120,25 +118,27 @@ func (s *Sink) Emit(_ context.Context, r mtel.Record) {
 }
 
 // Flush waits for pending writes or context cancellation. The sink remains open.
-func (s *Sink) Flush(ctx context.Context) {
+func (s *sink) Flush(ctx context.Context) error {
 	done := make(chan struct{})
 	select {
 	case s.flush <- done:
 	case <-s.done:
-		return
+		return nil
 	case <-ctx.Done():
 		bridge.Warn(s.backend + " stopped waiting for pending writes (" + ctx.Err().Error() + ")")
-		return
+		return ctx.Err()
 	}
 	select {
 	case <-done:
 	case <-ctx.Done():
 		bridge.Warn(s.backend + " stopped waiting for pending writes (" + ctx.Err().Error() + ")")
+		return ctx.Err()
 	}
+	return nil
 }
 
 // Shutdown stops accepting records and waits for the writer to drain or ctx to end. The caller owns the database connection.
-func (s *Sink) Shutdown(ctx context.Context) {
+func (s *sink) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.closed {
 		s.closed = true
@@ -149,7 +149,9 @@ func (s *Sink) Shutdown(ctx context.Context) {
 	case <-s.done:
 	case <-ctx.Done():
 		bridge.Warn(s.backend + " stopped waiting for shutdown (" + ctx.Err().Error() + ")")
+		return ctx.Err()
 	}
+	return nil
 }
 
 type Rejection string
@@ -193,7 +195,7 @@ func writeReason(err error) string {
 	return ""
 }
 
-func (s *Sink) run(write func(context.Context, Batch) error) {
+func (s *sink) run(write func(context.Context, Batch) error) {
 	defer close(s.done)
 	ctx := context.WithValue(context.Background(), bridge.Suppress{}, true)
 	rows := make(Batch, 0, 256)
