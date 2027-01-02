@@ -15,7 +15,6 @@ import (
 
 	driver "github.com/scopedb/goscopedb"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/scopedb"
 )
 
@@ -45,7 +44,7 @@ func TestLargeEventUsesItsOwnBatchWithinBufferLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	sink, err := scopedb.NewWithOptions(t.Context(), client.Table("events"), batch.Options{MaxBufferedBytes: 6 << 20})
+	sink, err := scopedb.NewWithOptions(t.Context(), client.Table("events"), scopedb.Options{MaxBufferedBytes: 6 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +106,7 @@ func TestCreateOnlyIfMissing(t *testing.T) {
 	defer client.Close()
 	table := client.Table("custom")
 	table.Database, table.Schema = "db", "logs"
-	opts := batch.Options{AutoCreateTable: true}
+	opts := scopedb.Options{AutoCreateTable: true}
 	sink, err := scopedb.NewWithOptions(t.Context(), table, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +144,7 @@ func TestUnknownCreationOutcomeStopsSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	_, err = scopedb.NewWithOptions(t.Context(), client.Table("events"), batch.Options{AutoCreateTable: true})
+	_, err = scopedb.NewWithOptions(t.Context(), client.Table("events"), scopedb.Options{AutoCreateTable: true})
 	server.Close()
 	if failure, ok := errors.AsType[*driver.Error](err); !ok || failure.CatalogOutcome != driver.CatalogMutationUnknown {
 		t.Fatalf("unexpected result: %v", err)

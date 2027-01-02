@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/bigquery"
 	"go.monotelemetry.io/mtel/internal/testutil"
 )
@@ -27,7 +26,7 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 		}
 		return
 	}
-	for _, config := range []batch.Options{{MaxQueueSize: 1}, {MaxBufferedBytes: 240}} {
+	for _, config := range []bigquery.Options{{MaxQueueSize: 1}, {MaxBufferedBytes: 240}} {
 		start, resume := make(chan struct{}), make(chan struct{})
 		attempted := 0
 		client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
@@ -70,7 +69,7 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 		t.Error("oversized event reached writer")
 		return nil, errors.New("unexpected write")
 	})}
-	s, err := bigquery.NewWithOptions(t.Context(), client, "demo-project.app.events", batch.Options{MaxBufferedBytes: 120})
+	s, err := bigquery.NewWithOptions(t.Context(), client, "demo-project.app.events", bigquery.Options{MaxBufferedBytes: 120})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,12 @@ import (
 	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
+type Options struct {
+	AutoCreateTable  bool
+	MaxQueueSize     int
+	MaxBufferedBytes int
+}
+
 type Batch [][]byte
 
 func (b Batch) NDJSON() []byte {
@@ -40,7 +46,7 @@ type sink struct {
 	maxBytes int
 }
 
-func New(ctx context.Context, backend string, config batch.Options, setup func(context.Context) error, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
+func New(ctx context.Context, backend string, config Options, setup func(context.Context) error, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
 	if config.MaxQueueSize < 0 || config.MaxBufferedBytes < 0 {
 		return nil, errors.New("mtel: negative queue limit")
 	}

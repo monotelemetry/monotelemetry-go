@@ -1,4 +1,4 @@
-// Package batch defines the queue limits and lifecycle shared by database sinks.
+// Package batch defines the writer lifecycle shared by database sinks.
 package batch
 
 import (
@@ -6,17 +6,6 @@ import (
 
 	"go.monotelemetry.io/mtel"
 )
-
-// Options configures database sink setup and buffering. Zero selects the default for each limit.
-// Constructors reject negative limits.
-type Options struct {
-	// AutoCreateTable creates a missing table during setup. By default the caller provisions it.
-	AutoCreateTable bool
-	// MaxQueueSize bounds the number of queued events. The default is 8,192.
-	MaxQueueSize int
-	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
-	MaxBufferedBytes int
-}
 
 // Sink queues database writes. Use the emitter to shut down a shared sink.
 // Direct shutdown stops the writer for all emitters. The caller owns the database client.

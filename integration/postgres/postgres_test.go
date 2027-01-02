@@ -8,7 +8,6 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/postgres"
 )
@@ -24,7 +23,7 @@ func TestPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	sink, err := postgres.NewWithOptions(t.Context(), db, "pg_temp.events", batch.Options{AutoCreateTable: true})
+	sink, err := postgres.NewWithOptions(t.Context(), db, "pg_temp.events", postgres.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +37,7 @@ func TestPostgres(t *testing.T) {
 	if _, err := db.Exec("COMMENT ON TABLE pg_temp.events IS 'ours'"); err != nil {
 		t.Fatal(err)
 	}
-	second, err := postgres.NewWithOptions(t.Context(), db, "pg_temp.events", batch.Options{AutoCreateTable: true})
+	second, err := postgres.NewWithOptions(t.Context(), db, "pg_temp.events", postgres.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}

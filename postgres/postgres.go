@@ -16,14 +16,26 @@ import (
 //go:embed schema.sql
 var schema string
 
+// Options configures database sink setup and buffering. Zero selects the default for each limit.
+// Constructors reject negative limits.
+type Options struct {
+	// AutoCreateTable creates a missing table during setup and leaves existing tables unchanged.
+	// By default, the caller provisions the table before writing.
+	AutoCreateTable bool
+	// MaxQueueSize bounds the number of queued events. The default is 8,192.
+	MaxQueueSize int
+	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
+	MaxBufferedBytes int
+}
+
 // New creates a sink from an open database and a table name.
 func New(db *sql.DB, table string) (batch.Sink, error) {
-	return NewWithOptions(context.Background(), db, table, batch.Options{})
+	return NewWithOptions(context.Background(), db, table, Options{})
 }
 
 // NewWithOptions creates a sink from an open database and a table name.
 // Setup errors are returned before the worker starts.
-func NewWithOptions(ctx context.Context, db *sql.DB, table string, config batch.Options) (batch.Sink, error) {
+func NewWithOptions(ctx context.Context, db *sql.DB, table string, config Options) (batch.Sink, error) {
 	if db == nil {
 		return nil, errors.New("postgres: missing database connection")
 	}
@@ -57,7 +69,7 @@ SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
 		}
 		return err
 	}
-	return dbsink.Insert(ctx, "PostgreSQL", config, setup, db, query, validate)
+	return dbsink.Insert(ctx, "PostgreSQL", dbsink.Options(config), setup, db, query, validate)
 }
 
 func validate(row []byte) string {

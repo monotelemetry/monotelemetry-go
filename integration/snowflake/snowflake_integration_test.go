@@ -14,7 +14,6 @@ import (
 
 	"github.com/snowflakedb/gosnowflake/v2"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/snowflake"
 )
@@ -115,7 +114,7 @@ func TestSnowflakeBatch(t *testing.T) {
 	}))
 	defer db.Close()
 	ctx := t.Context()
-	sink, err := snowflake.NewWithOptions(ctx, db, "Analytics._App2.events", batch.Options{AutoCreateTable: true})
+	sink, err := snowflake.NewWithOptions(ctx, db, "Analytics._App2.events", snowflake.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}

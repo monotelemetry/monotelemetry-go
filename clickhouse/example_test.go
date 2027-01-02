@@ -5,9 +5,15 @@ import (
 	"io"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/clickhouse"
 )
+
+func ExampleClient_exec() {
+	execute := func(ctx context.Context, client clickhouse.Client, statement string) error {
+		return client.Exec(ctx, statement)
+	}
+	_ = execute
+}
 
 func ExampleClient_insertFormat() {
 	insert := func(client clickhouse.Client, rows io.Reader) error {
@@ -32,7 +38,7 @@ func ExampleNew() {
 
 func ExampleNewWithOptions() {
 	record := func(client clickhouse.Client) error {
-		sink, err := clickhouse.NewWithOptions(context.Background(), client, "telemetry.events", batch.Options{AutoCreateTable: true, MaxQueueSize: 1024})
+		sink, err := clickhouse.NewWithOptions(context.Background(), client, "telemetry.events", clickhouse.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

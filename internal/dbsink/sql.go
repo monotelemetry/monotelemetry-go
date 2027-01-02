@@ -24,7 +24,7 @@ func ValidTable(table string, parts int) bool {
 	return true
 }
 
-func Insert(ctx context.Context, backend string, config batch.Options, setup func(context.Context) error, conn *sql.DB, query string, validate func([]byte) string, args ...any) (batch.Sink, error) {
+func Insert(ctx context.Context, backend string, config Options, setup func(context.Context) error, conn *sql.DB, query string, validate func([]byte) string, args ...any) (batch.Sink, error) {
 	return New(ctx, backend, config, setup, validate, func(ctx context.Context, rows Batch) error {
 		data := "[" + string(bytes.Join(rows, []byte(","))) + "]"
 		params := append(args, data)

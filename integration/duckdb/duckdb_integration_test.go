@@ -10,7 +10,6 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/duckdb"
 	"go.monotelemetry.io/mtel/tracecontext"
 )
@@ -85,7 +84,7 @@ func TestSharedDuckDBSink(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			sink, err := duckdb.NewWithOptions(ctx, db, "events", batch.Options{AutoCreateTable: true})
+			sink, err := duckdb.NewWithOptions(ctx, db, "events", duckdb.Options{AutoCreateTable: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +143,7 @@ func TestConcurrentTableCreation(t *testing.T) {
 	defer db.Close()
 	ctx := t.Context()
 	open := func() {
-		sink, err := duckdb.NewWithOptions(ctx, db, "events", batch.Options{AutoCreateTable: true})
+		sink, err := duckdb.NewWithOptions(ctx, db, "events", duckdb.Options{AutoCreateTable: true})
 		if err != nil {
 			t.Error(err)
 			return

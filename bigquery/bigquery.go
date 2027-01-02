@@ -20,14 +20,26 @@ import (
 
 var component = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+// Options configures database sink setup and buffering. Zero selects the default for each limit.
+// Constructors reject negative limits.
+type Options struct {
+	// AutoCreateTable creates a missing table during setup and leaves existing tables unchanged.
+	// By default, the caller provisions the table before writing.
+	AutoCreateTable bool
+	// MaxQueueSize bounds the number of queued events. The default is 8,192.
+	MaxQueueSize int
+	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
+	MaxBufferedBytes int
+}
+
 // New creates a sink from an authorized HTTP client and a project.dataset.table name.
 func New(client *http.Client, table string) (batch.Sink, error) {
-	return NewWithOptions(context.Background(), client, table, batch.Options{})
+	return NewWithOptions(context.Background(), client, table, Options{})
 }
 
 // NewWithOptions creates a sink from an authorized HTTP client and a project.dataset.table name.
 // Setup errors are returned before the worker starts.
-func NewWithOptions(ctx context.Context, client *http.Client, table string, config batch.Options) (batch.Sink, error) {
+func NewWithOptions(ctx context.Context, client *http.Client, table string, config Options) (batch.Sink, error) {
 	if client == nil {
 		return nil, errors.New("bigquery: missing authorized HTTP client")
 	}
@@ -71,7 +83,7 @@ func NewWithOptions(ctx context.Context, client *http.Client, table string, conf
 		}
 		return nil
 	}
-	return dbsink.New(ctx, "BigQuery", config, setup, nil, func(ctx context.Context, batch dbsink.Batch) error {
+	return dbsink.New(ctx, "BigQuery", dbsink.Options(config), setup, nil, func(ctx context.Context, batch dbsink.Batch) error {
 		type fields struct {
 			Time    string `json:"time"`
 			Name    string `json:"name"`

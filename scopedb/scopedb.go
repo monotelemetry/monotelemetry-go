@@ -18,14 +18,26 @@ import (
 //go:embed catalog.json
 var schema []byte
 
+// Options configures database sink setup and buffering. Zero selects the default for each limit.
+// Constructors reject negative limits.
+type Options struct {
+	// AutoCreateTable creates a missing table during setup and leaves existing tables unchanged.
+	// By default, the caller provisions the table before writing.
+	AutoCreateTable bool
+	// MaxQueueSize bounds the number of queued events. The default is 8,192.
+	MaxQueueSize int
+	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
+	MaxBufferedBytes int
+}
+
 // New creates a sink for a ScopeDB table.
 func New(table *driver.Table) (batch.Sink, error) {
-	return NewWithOptions(context.Background(), table, batch.Options{})
+	return NewWithOptions(context.Background(), table, Options{})
 }
 
 // NewWithOptions creates a sink for a ScopeDB table.
 // Setup errors are returned before the worker starts.
-func NewWithOptions(ctx context.Context, table *driver.Table, config batch.Options) (batch.Sink, error) {
+func NewWithOptions(ctx context.Context, table *driver.Table, config Options) (batch.Sink, error) {
 	if table == nil || table.Name == "" {
 		return nil, errors.New("scopedb: missing table")
 	}
@@ -75,7 +87,7 @@ func NewWithOptions(ctx context.Context, table *driver.Table, config batch.Optio
 			}
 		}
 	}
-	return dbsink.New(ctx, "ScopeDB", config, setup, nil, func(ctx context.Context, rows dbsink.Batch) error {
+	return dbsink.New(ctx, "ScopeDB", dbsink.Options(config), setup, nil, func(ctx context.Context, rows dbsink.Batch) error {
 		for i, row := range rows {
 			if !largeNumber.Match(row) {
 				continue

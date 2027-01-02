@@ -5,7 +5,6 @@ import (
 
 	driver "github.com/scopedb/goscopedb"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/scopedb"
 )
 
@@ -25,7 +24,7 @@ func ExampleNew() {
 
 func ExampleNewWithOptions() {
 	record := func(table *driver.Table) error {
-		sink, err := scopedb.NewWithOptions(context.Background(), table, batch.Options{AutoCreateTable: true, MaxQueueSize: 1024})
+		sink, err := scopedb.NewWithOptions(context.Background(), table, scopedb.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

@@ -88,7 +88,7 @@ func TestEmulator(t *testing.T) {
 	name := fmt.Sprintf("events_%d", time.Now().UnixNano())
 	open := func() batch.Sink {
 		t.Helper()
-		sink, err := bigquery.NewWithOptions(t.Context(), client, "mtel-local.telemetry."+name, batch.Options{AutoCreateTable: true})
+		sink, err := bigquery.NewWithOptions(t.Context(), client, "mtel-local.telemetry."+name, bigquery.Options{AutoCreateTable: true})
 		if err != nil {
 			t.Fatal(err)
 		}

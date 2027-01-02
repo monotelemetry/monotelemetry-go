@@ -9,7 +9,6 @@ import (
 
 	driver "github.com/ClickHouse/clickhouse-go/v2"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/clickhouse"
 )
 
@@ -41,7 +40,7 @@ func TestClickHouseBatch(t *testing.T) {
 	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink)
 	emitter.Event(ctx, "comment.posted", nil)
 	sink.Flush(ctx)
-	created, err := clickhouse.NewWithOptions(ctx, db, database+"."+table, batch.Options{AutoCreateTable: true})
+	created, err := clickhouse.NewWithOptions(ctx, db, database+"."+table, clickhouse.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
