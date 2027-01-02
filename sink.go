@@ -78,12 +78,15 @@ func (s multiSink) Emit(ctx context.Context, r Record) {
 
 func (s multiSink) emit(ctx context.Context, r Record) {
 	for _, next := range s {
-		branch := r
-		branch.Source = cloneFields(r.Source)
-		branch.Body = cloneFields(r.Body)
-		branch.Context = maps.Clone(r.Context)
-		next.Emit(ctx, branch)
+		next.Emit(ctx, r.clone())
 	}
+}
+
+func (r Record) clone() Record {
+	r.Source = cloneFields(r.Source)
+	r.Body = cloneFields(r.Body)
+	r.Context = maps.Clone(r.Context)
+	return r
 }
 
 type containerID struct {
@@ -158,7 +161,7 @@ func MapSink(next Sink, transform func(context.Context, Record) Record) Sink {
 }
 
 func (s mapSink) Emit(ctx context.Context, r Record) {
-	r = s.transform(ctx, r)
+	r = s.transform(ctx, r.clone())
 	if target := selectSink(s.Sink, r.Name); target != nil {
 		target.Emit(ctx, r)
 	}

@@ -42,6 +42,7 @@ type sink struct {
 	done     chan struct{}
 	mu       sync.Mutex
 	closed   bool
+	pending  int
 	buffered int
 	maxBytes int
 }
@@ -92,6 +93,11 @@ func (s *sink) Emit(_ context.Context, r mtel.Record) {
 	}
 	row, err := bridge.Marshal(r)
 	if err != nil {
+		r.Body = bridge.EncodeFields(s.backend, r.Body)
+		r.Source = bridge.EncodeFields(s.backend, r.Source)
+		row, err = bridge.Marshal(r)
+	}
+	if err != nil {
 		bridge.Warn(s.backend + " dropped an event because JSON encoding failed")
 		return
 	}
@@ -114,15 +120,14 @@ func (s *sink) Emit(_ context.Context, r mtel.Record) {
 		reason = "the sink is closed"
 	case s.buffered > s.maxBytes-size:
 		reason = "the queue is full (byte limit)"
+	case s.pending >= cap(s.queue):
+		reason = "the queue is full (row limit)"
 	default:
-		select {
-		case s.queue <- row:
-			s.buffered += size
-			s.mu.Unlock()
-			return
-		default:
-			reason = "the queue is full (row limit)"
-		}
+		s.pending++
+		s.buffered += size
+		s.queue <- row
+		s.mu.Unlock()
+		return
 	}
 	s.mu.Unlock()
 	bridge.Warn(s.backend + " dropped an event because " + reason)
@@ -209,7 +214,7 @@ func writeReason(err error) string {
 func (s *sink) run(write func(context.Context, Batch) error) {
 	defer close(s.done)
 	ctx := context.WithValue(context.Background(), bridge.Suppress{}, true)
-	rows := make(Batch, 0, 256)
+	rows := make(Batch, 0, min(256, cap(s.queue)))
 	size := 0
 	var timer <-chan time.Time
 	send := func() {
@@ -230,6 +235,7 @@ func (s *sink) run(write func(context.Context, Batch) error) {
 		timer = nil
 		send()
 		s.mu.Lock()
+		s.pending -= len(rows)
 		s.buffered -= size
 		s.mu.Unlock()
 		clear(rows)

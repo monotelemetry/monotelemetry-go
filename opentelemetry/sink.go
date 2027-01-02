@@ -116,6 +116,9 @@ func jsonFields(fields mtel.Fields) (map[string]any, error) {
 	}
 	data, err := bridge.Marshal(fields)
 	if err != nil {
+		data, err = bridge.Marshal(bridge.EncodeFields("OpenTelemetry", fields))
+	}
+	if err != nil {
 		return nil, err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))

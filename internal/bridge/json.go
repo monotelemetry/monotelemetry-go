@@ -30,6 +30,20 @@ func Marshal(value any) (data []byte, err error) {
 	return jsonv2.Marshal(value, jsonv1.DefaultOptionsV1(), finiteNumbers)
 }
 
+func EncodeFields(sink string, fields map[string]any) map[string]any {
+	encoded := make(map[string]any, len(fields))
+	for name, value := range fields {
+		data, err := Marshal(value)
+		if err != nil {
+			Warn(sink + " field JSON encoding failed, using null")
+			encoded[name] = nil
+			continue
+		}
+		encoded[name] = json.RawMessage(data)
+	}
+	return encoded
+}
+
 var finiteNumbers = jsonv2.WithMarshalers(jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, value any) error {
 	switch n := value.(type) {
 	case *json.Number:

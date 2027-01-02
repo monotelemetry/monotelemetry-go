@@ -23,7 +23,7 @@ type Options struct {
 	// By default, the caller provisions the table before writing. New DuckDB files need
 	// storage_compatibility_version v1.5.0 or later for VARIANT columns.
 	AutoCreateTable bool
-	// MaxQueueSize bounds the number of queued events. The default is 8,192.
+	// MaxQueueSize limits events waiting or being written. The default is 8,192.
 	MaxQueueSize int
 	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
 	MaxBufferedBytes int

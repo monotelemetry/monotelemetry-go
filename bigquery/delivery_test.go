@@ -60,8 +60,12 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 		send()
 		s.Shutdown(t.Context())
 		send()
-		if attempted != 3 {
-			t.Fatalf("expected three attempts, got %d", attempted)
+		want := 3
+		if config.MaxQueueSize == 1 {
+			want = 2
+		}
+		if attempted != want {
+			t.Fatalf("expected %d attempts, got %d", want, attempted)
 		}
 	}
 	client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {

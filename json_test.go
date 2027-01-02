@@ -127,8 +127,25 @@ func TestJSONSinkIsolatesFailures(t *testing.T) {
 	}
 	app.Event(t.Context(), "file.indexed", nil)
 	app.Shutdown(t.Context())
-	if delivered != 5 || writer.calls != 3 || !strings.Contains(writer.line, "file.indexed") {
+	if delivered != 5 || writer.calls != 5 || !strings.Contains(writer.line, "file.indexed") {
 		t.Fatal("failed writes stopped delivery")
+	}
+}
+
+func TestJSONSinkKeepsOtherFieldsOnEncodingFailure(t *testing.T) {
+	cycle := map[string]any{}
+	cycle["self"] = cycle
+	for _, value := range []any{cycle, brokenField{}, make(chan int)} {
+		var output bytes.Buffer
+		app := mtel.New(mtel.Fields{"bad": value, "service": "files"}, &mtel.JSONSink{Writer: &output})
+		app.Event(t.Context(), "saved", mtel.Fields{"bad": value, "ok": true})
+		var row mtel.Record
+		if err := json.Unmarshal(output.Bytes(), &row); err != nil {
+			t.Fatal(err)
+		}
+		if bad, ok := row.Source["bad"]; !ok || bad != nil || row.Source["service"] != "files" || !reflect.DeepEqual(row.Body, mtel.Fields{"bad": nil, "ok": true}) {
+			t.Fatal(row)
+		}
 	}
 }
 

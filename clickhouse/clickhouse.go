@@ -30,7 +30,7 @@ type Options struct {
 	// AutoCreateTable creates a missing table during setup and leaves existing tables unchanged.
 	// By default, the caller provisions the table before writing.
 	AutoCreateTable bool
-	// MaxQueueSize bounds the number of queued events. The default is 8,192.
+	// MaxQueueSize limits events waiting or being written. The default is 8,192.
 	MaxQueueSize int
 	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
 	MaxBufferedBytes int

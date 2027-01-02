@@ -686,6 +686,29 @@ func TestSourceMappingToCollector(t *testing.T) {
 	}
 }
 
+func TestOTLPPreservesSiblingsOfInvalidFields(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	app := mtel.New(mtel.Fields{"bad": make(chan int), "service": "files"}, httpSink(t, endpoint))
+	cycle := map[string]any{}
+	cycle["loop"] = cycle
+	app.Event(t.Context(), "saved", mtel.Fields{"ok": true, "bad": cycle})
+	app.Shutdown(t.Context())
+	if len(records) != 1 {
+		t.Fatal(len(records))
+	}
+	res := <-records
+	entry := res.ScopeLogs[0].LogRecords[0]
+	attrs := values(entry.Attributes)
+	if !attrs["body.ok"].GetBoolValue() || values(res.Resource.Attributes)["service.name"].GetStringValue() != "files" {
+		t.Fatal(res)
+	}
+	for _, key := range []string{"source.bad", "body.bad"} {
+		if v, ok := attrs[key]; !ok || v.GetValue() != nil {
+			t.Fatal(key, entry)
+		}
+	}
+}
+
 func TestTypedSourceAndLogKeepInputsAcrossSinks(t *testing.T) {
 	endpoint, records := logReceiver(t)
 	send := httpSink(t, endpoint)

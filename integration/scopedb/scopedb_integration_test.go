@@ -161,11 +161,14 @@ func TestAppend(t *testing.T) {
 			"count":  json.Number("9223372036854775807"), "note": "a\nb",
 		},
 	}
-	if len(rows) != 4 || !reflect.DeepEqual(rows[0], want) || rows[1].Name != "empty" || rows[1].Body == nil || rows[1].Context == nil {
+	if len(rows) != 5 || !reflect.DeepEqual(rows[0], want) || rows[1].Name != "empty" || rows[1].Body == nil || rows[1].Context == nil {
 		t.Fatalf("unexpected rows %#v", rows)
 	}
 	if rows[2].Name != "request.canceled" || rows[2].Context["post_id"] != "P1" {
 		t.Fatalf("lost the canceled request context: %#v", rows[2])
+	}
+	if rows[4].Name != "invalid" || !reflect.DeepEqual(rows[4].Body, mtel.Fields{"n": nil}) {
+		t.Fatal(rows[4])
 	}
 	if rows[3].Name != "sample" || !reflect.DeepEqual(rows[3].Body, mtel.Fields{"n": nil, "value": map[string]any{"n": nil, "ok": true}}) {
 		t.Fatalf("unexpected measurement: %#v", rows[3])
@@ -285,7 +288,7 @@ func TestSlowAppend(t *testing.T) {
 	if err := e.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if delivered.Load() != 8193 {
+	if delivered.Load() != 8192 {
 		t.Fatalf("got %d rows", delivered.Load())
 	}
 }
