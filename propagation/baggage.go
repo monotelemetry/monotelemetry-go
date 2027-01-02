@@ -20,7 +20,7 @@ type Option uint8
 const (
 	// WithoutBaggage skips receiving and injecting Baggage.
 	WithoutBaggage Option = iota + 1
-	// WithoutTraceContext leaves trace headers to another tracer.
+	// WithoutTraceContext skips receiving and injecting Trace Context.
 	WithoutTraceContext
 )
 

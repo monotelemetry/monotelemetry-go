@@ -315,18 +315,36 @@ func TestRedirectChain(t *testing.T) {
 	defer original.Close()
 	ctx := mtel.With(t.Context(), "post_id", "P42")
 	ctx = propagation.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
-	client := &http.Client{Transport: mtelhttp.Transport(nil)}
-	req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.Request.URL.Path != "/back" {
-		t.Fatal(res.Request.URL)
+	for _, tc := range []struct {
+		name    string
+		options []propagation.Option
+		headers http.Header
+	}{
+		{"injected", nil, nil},
+		{"external trace", []propagation.Option{propagation.WithoutTraceContext}, http.Header{
+			"Traceparent": {parent},
+			"Tracestate":  {"a=one"},
+		}},
+		{"external baggage", []propagation.Option{propagation.WithoutBaggage}, http.Header{
+			"Baggage": {"post_id=P42"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: mtelhttp.Transport(nil, tc.options...)}
+			req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header = tc.headers.Clone()
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.Request.URL.Path != "/back" {
+				t.Fatal(res.Request.URL)
+			}
+		})
 	}
 }
 
