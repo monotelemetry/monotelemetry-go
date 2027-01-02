@@ -141,7 +141,7 @@ func Inject(ctx context.Context, existing []string) string {
 		v = strings.ReplaceAll(url.PathEscape(v), "=", "%3D")
 		member := k + "=" + v + current.Metadata[k]
 		if out.Len() > 0 {
-			member = "," + member
+			out.WriteByte(',')
 		}
 		if len(member) > maxBytes-out.Len() {
 			return ""

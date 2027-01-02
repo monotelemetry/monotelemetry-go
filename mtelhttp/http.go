@@ -53,7 +53,8 @@ type transport struct {
 	baggage, trace bool
 }
 
-// Transport injects request context into outgoing headers. A nil base uses http.DefaultTransport. Cross-origin redirects strip propagation headers.
+// Transport injects request context into outgoing headers. A nil base uses http.DefaultTransport.
+// After any cross-origin redirect in the chain, Transport removes baggage, traceparent and tracestate before calling the base transport, even on a return to the original origin.
 func Transport(base http.RoundTripper, options ...propagation.Option) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport

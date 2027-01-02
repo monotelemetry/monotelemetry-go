@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"maps"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -130,9 +131,10 @@ func jsonFields(fields mtel.Fields) (map[string]any, error) {
 	return result, err
 }
 
-func resourceFields(local map[string]any, detected map[string]any) map[string]any {
-	res := make(map[string]any, len(detected))
-	maps.Copy(res, detected)
+func resourceFields(local, res map[string]any) map[string]any {
+	if res == nil {
+		res = make(map[string]any)
+	}
 	for key, canonical := range aliases {
 		for _, candidate := range []string{canonical, key} {
 			var v any
@@ -403,7 +405,11 @@ func value(v any) attribute.Value {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return attribute.Int64Value(list.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return value(json.Number(strconv.FormatUint(list.Uint(), 10)))
+		n := list.Uint()
+		if n <= math.MaxInt64 {
+			return attribute.Int64Value(int64(n))
+		}
+		return attribute.StringValue(strconv.FormatUint(n, 10))
 	case reflect.Float32, reflect.Float64:
 		return attribute.Float64Value(list.Float())
 	case reflect.Slice, reflect.Array:

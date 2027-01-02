@@ -82,12 +82,12 @@ func put(body mtel.Fields, path []string, a slog.Attr, fields *logbridge.Fields)
 		}
 		body = group
 	}
-	err, _ := v.Any().(error)
+	value := v.Any()
+	err, _ := value.(error)
 	if fields.Field(path, a.Key, err) {
 		body[a.Key] = bridge.ErrorText(err)
 		return
 	}
-	value := v.Any()
 	if v.Kind() == slog.KindFloat64 || v.Kind() == slog.KindAny {
 		value = logbridge.JSONValue(value)
 	}

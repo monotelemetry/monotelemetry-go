@@ -10,7 +10,6 @@ import (
 	"go.monotelemetry.io/mtel"
 	"go.monotelemetry.io/mtel/internal/baggage"
 	"go.monotelemetry.io/mtel/internal/bridge"
-	"go.monotelemetry.io/mtel/internal/otelcontext"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -61,7 +60,10 @@ func (p *processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 	ctx := stored.(context.Context)
 	emitter := mtel.EmitterFromContext(ctx)
-	fields := otelcontext.WithIDs(baggage.Fields(ctx).Values, sc)
+	var fields map[string]string
+	if traceID, spanID := missingSpanIDs(baggage.Fields(ctx).Values, sc); traceID != "" {
+		fields = map[string]string{"trace_id": traceID, "span_id": spanID}
+	}
 	body := spanFields(s)
 	if d := s.EndTime().Sub(s.StartTime()); d >= 0 {
 		body["duration_s"] = d.Seconds()
