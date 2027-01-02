@@ -7,9 +7,11 @@ import (
 	"go.monotelemetry.io/mtel"
 )
 
-// QueueConfig limits pending writes. Zero selects the default for each limit.
+// Options configures database sink setup and buffering. Zero selects the default for each limit.
 // Constructors reject negative limits.
-type QueueConfig struct {
+type Options struct {
+	// AutoCreateTable creates a missing table during setup. By default the caller provisions it.
+	AutoCreateTable bool
 	// MaxQueueSize bounds the number of queued events. The default is 8,192.
 	MaxQueueSize int
 	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.

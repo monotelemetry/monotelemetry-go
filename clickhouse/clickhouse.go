@@ -1,9 +1,10 @@
-// Package clickhouse batches events for ClickHouse. Create the destination table before recording and shut down the emitter before closing the client.
+// Package clickhouse batches events for ClickHouse. Shut down the emitter before closing the client.
 package clickhouse
 
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"io"
 	"strings"
@@ -18,13 +19,18 @@ type Client interface {
 	InsertFormat(ctx context.Context, format, query string, data io.Reader) error
 }
 
+//go:embed schema.sql
+var schema string
+
 // New creates a sink from a ClickHouse client and a table or database.table name.
 func New(conn Client, table string) (batch.Sink, error) {
-	return NewWithQueue(conn, table, batch.QueueConfig{})
+	return NewWithOptions(context.Background(), conn, table, batch.Options{})
 }
 
-// NewWithQueue creates a sink from a ClickHouse client and a table or database.table name with explicit buffering limits.
-func NewWithQueue(conn Client, table string, config batch.QueueConfig) (batch.Sink, error) {
+// NewWithOptions creates a sink from a ClickHouse client and a table or database.table name.
+// AutoCreateTable requires conn to implement Exec(context.Context, string, ...any) error.
+// A missing Exec method or setup failure returns an error before the worker starts.
+func NewWithOptions(ctx context.Context, conn Client, table string, config batch.Options) (batch.Sink, error) {
 	if conn == nil {
 		return nil, errors.New("clickhouse: missing database connection")
 	}
@@ -41,7 +47,17 @@ SETTINGS async_insert = 0,
     input_format_try_infer_datetimes = 0,
     input_format_json_try_infer_numbers_from_strings = 0,
     input_format_json_read_bools_as_numbers = 0`
-	return dbsink.New("ClickHouse", config, nil, func(ctx context.Context, rows dbsink.Batch) error {
+	setup := func(ctx context.Context) error {
+		client, ok := conn.(interface {
+			Exec(context.Context, string, ...any) error
+		})
+		if !ok {
+			return errors.New("clickhouse: auto creation requires a client with Exec")
+		}
+		ddl := strings.Replace(schema, "CREATE TABLE events", "CREATE TABLE IF NOT EXISTS "+table, 1)
+		return client.Exec(ctx, ddl)
+	}
+	return dbsink.New(ctx, "ClickHouse", config, setup, nil, func(ctx context.Context, rows dbsink.Batch) error {
 		return conn.InsertFormat(ctx, "JSONEachRow", query, bytes.NewReader(rows.NDJSON()))
 	})
 }

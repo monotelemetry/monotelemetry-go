@@ -6,7 +6,7 @@ MonoTelemetry is an open event format. The Go SDK records what happens in your a
 
 ## Record related events
 
-Use Go 1.26 or later. In an empty directory, create a Go module and add the SDK.
+Use Go 1.27.3 or later. In an empty directory, create a Go module and add the SDK.
 
 ```sh
 go mod init example.com/uploads

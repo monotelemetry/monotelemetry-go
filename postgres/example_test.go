@@ -23,9 +23,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
+func ExampleNewWithOptions() {
 	record := func(db *sql.DB) error {
-		sink, err := postgres.NewWithQueue(db, "events", batch.QueueConfig{MaxQueueSize: 1024})
+		sink, err := postgres.NewWithOptions(context.Background(), db, "events", batch.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

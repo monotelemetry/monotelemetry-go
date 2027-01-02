@@ -23,9 +23,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
+func ExampleNewWithOptions() {
 	record := func(db *sql.DB) error {
-		sink, err := snowflake.NewWithQueue(db, "events", batch.QueueConfig{MaxQueueSize: 1024})
+		sink, err := snowflake.NewWithOptions(context.Background(), db, "events", batch.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

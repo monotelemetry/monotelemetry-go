@@ -6,7 +6,7 @@ require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/scopedb/goscopedb v0.12.0
+	github.com/scopedb/goscopedb v0.13.0
 	github.com/snowflakedb/gosnowflake/v2 v2.4.1
 	go.monotelemetry.io/mtel v0.0.0
 	go.opentelemetry.io/otel v1.48.0

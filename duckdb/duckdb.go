@@ -1,22 +1,29 @@
-// Package duckdb batches events for DuckDB. Create the destination table before recording and shut down the emitter before closing the client.
+// Package duckdb batches events for DuckDB. Shut down the emitter before closing the client.
 package duckdb
 
 import (
+	"context"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"strings"
+	"time"
 
 	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/dbsink"
 )
 
+//go:embed schema.sql
+var schema string
+
 // New creates a sink from an open database and a table name.
 func New(conn *sql.DB, table string) (batch.Sink, error) {
-	return NewWithQueue(conn, table, batch.QueueConfig{})
+	return NewWithOptions(context.Background(), conn, table, batch.Options{})
 }
 
-// NewWithQueue creates a sink from an open database and a table name with explicit buffering limits.
-func NewWithQueue(conn *sql.DB, table string, config batch.QueueConfig) (batch.Sink, error) {
+// NewWithOptions creates a sink from an open database and a table name.
+// Setup errors are returned before the worker starts.
+func NewWithOptions(ctx context.Context, conn *sql.DB, table string, config batch.Options) (batch.Sink, error) {
 	if conn == nil {
 		return nil, errors.New("duckdb: missing database connection")
 	}
@@ -28,5 +35,33 @@ func NewWithQueue(conn *sql.DB, table string, config batch.QueueConfig) (batch.S
 SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
        value -> 'body', value -> 'source', value -> 'context'
 FROM json_each(?)`
-	return dbsink.Insert("DuckDB", config, conn, query, nil)
+	setup := func(ctx context.Context) error {
+		probe := "SELECT * FROM " + table + " LIMIT 0"
+		if _, err := conn.ExecContext(ctx, probe); err == nil {
+			return nil
+		}
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, strings.ReplaceAll(schema, "events", table)); err != nil {
+			tx.Rollback()
+			if !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "Catalog write-write conflict") {
+				return err
+			}
+			for _, delay := range []time.Duration{0, 5, 10, 20, 40, 80, 160} {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(delay * time.Millisecond):
+				}
+				if _, probeErr := conn.ExecContext(ctx, probe); probeErr == nil {
+					return nil
+				}
+			}
+			return err
+		}
+		return tx.Commit()
+	}
+	return dbsink.Insert(ctx, "DuckDB", config, setup, conn, query, nil)
 }

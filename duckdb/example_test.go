@@ -23,9 +23,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
+func ExampleNewWithOptions() {
 	record := func(db *sql.DB) error {
-		sink, err := duckdb.NewWithQueue(db, "events", batch.QueueConfig{MaxQueueSize: 1024})
+		sink, err := duckdb.NewWithOptions(context.Background(), db, "events", batch.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

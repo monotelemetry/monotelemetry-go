@@ -79,7 +79,7 @@ func receiver(t *testing.T, receive func(http.ResponseWriter, []mtel.Record)) ba
 	t.Cleanup(client.Close)
 	table := client.Table("events")
 	table.Database, table.Schema = "analytics", "app"
-	sink, err := scopedb.New(table.AppendNDJSON)
+	sink, err := scopedb.New(table)
 	if err != nil {
 		t.Fatal(err)
 	}

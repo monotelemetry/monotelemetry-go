@@ -30,9 +30,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
+func ExampleNewWithOptions() {
 	record := func(client clickhouse.Client) error {
-		sink, err := clickhouse.NewWithQueue(client, "telemetry.events", batch.QueueConfig{MaxQueueSize: 1024})
+		sink, err := clickhouse.NewWithOptions(context.Background(), client, "telemetry.events", batch.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

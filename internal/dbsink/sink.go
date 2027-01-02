@@ -40,7 +40,7 @@ type sink struct {
 	maxBytes int
 }
 
-func New(backend string, config batch.QueueConfig, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
+func New(ctx context.Context, backend string, config batch.Options, setup func(context.Context) error, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
 	if config.MaxQueueSize < 0 || config.MaxBufferedBytes < 0 {
 		return nil, errors.New("mtel: negative queue limit")
 	}
@@ -49,6 +49,11 @@ func New(backend string, config batch.QueueConfig, validate func([]byte) string,
 	}
 	if config.MaxBufferedBytes == 0 {
 		config.MaxBufferedBytes = 16 << 20
+	}
+	if config.AutoCreateTable {
+		if err := setup(context.WithValue(ctx, bridge.Suppress{}, true)); err != nil {
+			return nil, err
+		}
 	}
 	s := &sink{
 		validate: validate,

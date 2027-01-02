@@ -14,6 +14,7 @@ import (
 
 	"github.com/snowflakedb/gosnowflake/v2"
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/internal/testutil"
 	"go.monotelemetry.io/mtel/snowflake"
 )
@@ -49,7 +50,7 @@ func TestSnowflakeBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var inserts atomic.Int32
+	var creates, inserts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -69,6 +70,14 @@ func TestSnowflakeBatch(t *testing.T) {
 			}
 			if q.SQLText == "SELECT 1" {
 				io.WriteString(w, `{"success":true}`)
+				return
+			}
+			if strings.HasPrefix(q.SQLText, "CREATE TABLE IF NOT EXISTS IDENTIFIER(?)") {
+				creates.Add(1)
+				if len(q.Bindings) != 1 || q.Bindings["1"].Value != `"ANALYTICS"."_APP2"."EVENTS"` || !strings.Contains(q.SQLText, "One row per MonoTelemetry event") {
+					t.Errorf("unexpected create: %v", q)
+				}
+				io.WriteString(w, `{"success":true,"data":{"rowtype":[],"rowset":[]}}`)
 				return
 			}
 			if !strings.HasPrefix(q.SQLText, "INSERT INTO IDENTIFIER(?) (time, name, body, source, context)") ||
@@ -106,7 +115,7 @@ func TestSnowflakeBatch(t *testing.T) {
 	}))
 	defer db.Close()
 	ctx := t.Context()
-	sink, err := snowflake.New(db, "Analytics._App2.events")
+	sink, err := snowflake.NewWithOptions(ctx, db, "Analytics._App2.events", batch.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +129,9 @@ func TestSnowflakeBatch(t *testing.T) {
 	sink.Flush(ctx)
 	sink.Emit(ctx, events[1])
 	sink.Shutdown(ctx)
+	if creates.Load() != 1 {
+		t.Fatalf("got %d create requests", creates.Load())
+	}
 	if inserts.Load() != 3 {
 		t.Fatalf("got %d inserts", inserts.Load())
 	}

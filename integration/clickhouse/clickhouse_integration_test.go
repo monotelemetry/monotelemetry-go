@@ -4,12 +4,12 @@ import (
 	"crypto/rand"
 	"net/netip"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	driver "github.com/ClickHouse/clickhouse-go/v2"
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/clickhouse"
 )
 
@@ -41,13 +41,11 @@ func TestClickHouseBatch(t *testing.T) {
 	emitter := mtel.New(mtel.Fields{"service": "comments", "node": mtel.Fields{"id": 3, "primary": true}}, sink)
 	emitter.Event(ctx, "comment.posted", nil)
 	sink.Flush(ctx)
-	schema, err := os.ReadFile("../../clickhouse/schema.sql")
+	created, err := clickhouse.NewWithOptions(ctx, db, database+"."+table, batch.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(ctx, strings.Replace(string(schema), "CREATE TABLE events", "CREATE TABLE "+table, 1)); err != nil {
-		t.Fatal(err)
-	}
+	created.Shutdown(ctx)
 	defer func() {
 		if err := db.Exec(ctx, "DROP TABLE "+table+" SYNC"); err != nil {
 			t.Error(err)

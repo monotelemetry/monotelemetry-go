@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.monotelemetry.io/mtel"
+	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/bigquery"
 	"go.monotelemetry.io/mtel/internal/testutil"
 )
@@ -84,19 +85,49 @@ func TestEmulator(t *testing.T) {
 		copy.Host = server.Host
 		return http.DefaultTransport.RoundTrip(copy)
 	})}
-	sink, err := bigquery.New(client, "mtel-local.telemetry.events")
+	name := fmt.Sprintf("events_%d", time.Now().UnixNano())
+	open := func() batch.Sink {
+		t.Helper()
+		sink, err := bigquery.NewWithOptions(t.Context(), client, "mtel-local.telemetry."+name, batch.Options{AutoCreateTable: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sink
+	}
+	open().Shutdown(t.Context())
+	target := base + "/bigquery/v2/projects/mtel-local/datasets/telemetry/tables/" + name
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, target, strings.NewReader(`{"description":"custom"}`))
 	if err != nil {
 		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	patch, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch.Body.Close()
+	if patch.StatusCode != http.StatusOK {
+		t.Fatal(patch.Status)
+	}
+	sink := open()
+	meta, err := client.Get(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meta.Body.Close()
+	var table struct{ Description string }
+	if err := json.NewDecoder(meta.Body).Decode(&table); err != nil || table.Description != "custom" {
+		t.Fatalf("description = %q, err = %v", table.Description, err)
 	}
 	app := mtel.New(mtel.Fields{"service": "go"}, sink)
 	key := fmt.Sprint(time.Now().UnixNano())
 	app.Event(mtel.With(t.Context(), "request_id", key), "comment.posted", mtel.Fields{"data": []any{"中文", true, 42}})
 	sink.Shutdown(t.Context())
-	sql := fmt.Sprintf(`SELECT COUNT(*) FROM telemetry.events
+	sql := fmt.Sprintf(`SELECT COUNT(*) FROM telemetry.%s
 		WHERE time IS NOT NULL AND name = 'comment.posted'
 		AND JSON_VALUE(source, '$.service') = 'go'
 		AND JSON_VALUE(context, '$.request_id') = '%s'
-		AND JSON_VALUE(body, '$.data[0]') = '中文'`, key)
+		AND JSON_VALUE(body, '$.data[0]') = '中文'`, name, key)
 	payload, err := json.Marshal(map[string]any{"query": sql, "useLegacySql": false})
 	if err != nil {
 		t.Fatal(err)
