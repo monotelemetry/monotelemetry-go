@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.0 (2027-01-02)
+
+### Breaking changes
+
+- Import `tracecontext.TraceIDSink` from `go.monotelemetry.io/mtel/tracecontext`. Use `opentelemetry.SpanContextSink` to add the active span’s IDs to ordinary events.
+- The timestamp of a `span` summary is its end time. Use `body.duration_s` for elapsed time. Attached events retain their own timestamps.
+- Custom ClickHouse clients must implement `Exec` even when table creation is disabled.
+
+### Features and fixes
+
+- Use `MapSink` to transform events on one delivery path. Preserve existing application fields when mapping logs and span summaries to OpenTelemetry.
+- Set `AutoCreateTable: true` in the options passed to a database package’s `NewWithOptions` to create a missing table at startup. Check the returned error before installing the emitter.
+- Select Baggage and Trace Context independently. The HTTP transport strips all three propagation headers after a cross-origin redirect, including headers supplied by another tracer.
+
 ## v0.0.3 (2026-12-30)
 
 ### Breaking changes
