@@ -35,6 +35,11 @@ func (s *JSONSink) Emit(_ context.Context, r Record) {
 	}
 	row, err := bridge.Marshal(r)
 	if err != nil {
+		r.Body = bridge.EncodeFields("JSONSink", r.Body)
+		r.Source = bridge.EncodeFields("JSONSink", r.Source)
+		row, err = bridge.Marshal(r)
+	}
+	if err != nil {
 		bridge.Warn("JSONSink dropped an event because JSON encoding failed")
 		return
 	}

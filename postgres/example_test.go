@@ -5,7 +5,6 @@ import (
 	"database/sql"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/postgres"
 )
 
@@ -23,9 +22,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
+func ExampleNewWithOptions() {
 	record := func(db *sql.DB) error {
-		sink, err := postgres.NewWithQueue(db, "events", batch.QueueConfig{MaxQueueSize: 1024})
+		sink, err := postgres.NewWithOptions(context.Background(), db, "events", postgres.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

@@ -100,17 +100,27 @@ func TestInvalidTracePair(t *testing.T) {
 	}
 }
 
-func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
-	const future = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03-extension"
+func TestUnsupportedTraceVersionClearsInheritedTrace(t *testing.T) {
+	base := propagation.ExtractTrace(t.Context(), []string{parent}, []string{"a=outer"})
+	future := "01" + parent[2:]
+	for _, raw := range []string{future, future + "-extension", "ff" + parent[2:]} {
+		ctx := propagation.ExtractTrace(base, []string{raw}, []string{"a=inner"})
+		if p, s := propagation.InjectTrace(ctx); p != "" || s != "" {
+			t.Fatalf("forwarded unsupported trace: %q %q", p, s)
+		}
+	}
+}
+
+func TestTraceRelayPreservesValidState(t *testing.T) {
 	for _, c := range []struct{ state, want string }{
 		{"a=one, ,1@vendor=two", "a=one, ,1@vendor=two"},
 		{"a =one", ""},
 		{"a=one,a=two", ""},
 		{"a=one\n", ""},
 	} {
-		ctx := propagation.ExtractTrace(t.Context(), []string{future}, []string{c.state})
-		if parent, state := propagation.InjectTrace(ctx); parent != future || state != c.want {
-			t.Errorf("got parent %q and state %q for %q", parent, state, c.state)
+		ctx := propagation.ExtractTrace(t.Context(), []string{parent}, []string{c.state})
+		if got, state := propagation.InjectTrace(ctx); got != parent || state != c.want {
+			t.Errorf("got parent %q and state %q for %q", got, state, c.state)
 		}
 	}
 }
@@ -305,18 +315,36 @@ func TestRedirectChain(t *testing.T) {
 	defer original.Close()
 	ctx := mtel.With(t.Context(), "post_id", "P42")
 	ctx = propagation.ExtractTrace(ctx, []string{parent}, []string{"a=one"})
-	client := &http.Client{Transport: mtelhttp.Transport(nil)}
-	req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.Request.URL.Path != "/back" {
-		t.Fatal(res.Request.URL)
+	for _, tc := range []struct {
+		name    string
+		options []propagation.Option
+		headers http.Header
+	}{
+		{"injected", nil, nil},
+		{"external trace", []propagation.Option{propagation.WithoutTraceContext}, http.Header{
+			"Traceparent": {parent},
+			"Tracestate":  {"a=one"},
+		}},
+		{"external baggage", []propagation.Option{propagation.WithoutBaggage}, http.Header{
+			"Baggage": {"post_id=P42"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: mtelhttp.Transport(nil, tc.options...)}
+			req, err := http.NewRequestWithContext(ctx, "GET", original.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header = tc.headers.Clone()
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.Request.URL.Path != "/back" {
+				t.Fatal(res.Request.URL)
+			}
+		})
 	}
 }
 
@@ -391,5 +419,29 @@ func TestProtocolsCanBeDisabledIndependently(t *testing.T) {
 	md, _ := metadata.FromOutgoingContext(ctx)
 	if len(md.Get("traceparent")) != 0 {
 		t.Fatal(md)
+	}
+}
+
+func TestInvalidMembersDoNotMaskLocalValues(t *testing.T) {
+	ctx := mtel.With(t.Context(), "id", "local")
+	for _, invalid := range []string{"id", "id=%ZZ", "id=bad;=unknown"} {
+		got := propagation.Inject(ctx, []string{invalid})
+		if got != invalid+",id=local" || propagation.Inject(ctx, []string{got}) != "" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestTraceIDSinkLeavesUnlinkedSpanSummariesAlone(t *testing.T) {
+	ctx := propagation.ExtractTrace(t.Context(), []string{parent}, nil)
+	var records []mtel.Record
+	sink := tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		records = append(records, r)
+	}))
+	app := mtel.New(nil, sink)
+	app.Event(ctx, "span", mtel.Fields{"span_name": "read", "kind": "internal"})
+	app.Event(ctx, "span", nil)
+	if len(records) != 2 || len(records[0].Context) != 0 || records[1].Context["trace_id"] != parent[3:35] {
+		t.Fatal(records)
 	}
 }

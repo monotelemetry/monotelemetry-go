@@ -6,7 +6,7 @@ MonoTelemetry is an open event format. The Go SDK records what happens in your a
 
 ## Record related events
 
-Use Go 1.26 or later. In an empty directory, create a Go module and add the SDK.
+Use Go 1.27.3 or later. In an empty directory, create a Go module and add the SDK.
 
 ```sh
 go mod init example.com/uploads
@@ -85,7 +85,7 @@ Run `go run .` again. Both events should still carry `project_id="P7"` and `file
 
 Pass a sink to `mtel.Init` once at startup. `mtel.TerminalSink` writes a summary to standard error. Use `&mtel.JSONSink{}` for [JSON Lines](https://monotelemetry.io/docs/sdk/go#json-lines) on standard output.
 
-To store events, [create the table and choose a database sink](https://monotelemetry.io/docs/sdk/go#database-sinks).
+To store events, choose a [database sink](https://monotelemetry.io/docs/sdk/go#database-sinks). To create a missing table at startup, pass the database package’s options to `NewWithOptions`, for example `duckdb.Options{AutoCreateTable: true}`.
 
 For a buffered sink, wait for active goroutines and call `mtel.Default().Shutdown(ctx)` with a live context before closing the database client. Use `Flush(ctx)` when more events will follow. Both calls return context cancellation or timeout errors. Delivery failures go to standard error.
 

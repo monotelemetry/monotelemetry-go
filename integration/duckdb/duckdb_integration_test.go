@@ -76,10 +76,6 @@ GROUP BY minute`).Scan(&minute, &comments, &mentions)
 }
 
 func TestSharedDuckDBSink(t *testing.T) {
-	schema, err := os.ReadFile("../../duckdb/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, order := range []string{"direct first", "wrapped first"} {
 		t.Run(order, func(t *testing.T) {
 			ctx := t.Context()
@@ -88,10 +84,7 @@ func TestSharedDuckDBSink(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if _, err := db.ExecContext(ctx, string(schema)); err != nil {
-				t.Fatal(err)
-			}
-			sink, err := duckdb.New(db, "events")
+			sink, err := duckdb.NewWithOptions(ctx, db, "events", duckdb.Options{AutoCreateTable: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,5 +132,35 @@ func TestSharedDuckDBSink(t *testing.T) {
 			sink.Flush(ctx)
 			checkEvents("file.indexed,file.saved,file.updated")
 		})
+	}
+}
+
+func TestConcurrentTableCreation(t *testing.T) {
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	open := func() {
+		sink, err := duckdb.NewWithOptions(ctx, db, "events", duckdb.Options{AutoCreateTable: true})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		sink.Shutdown(ctx)
+	}
+	var group sync.WaitGroup
+	group.Go(open)
+	group.Go(open)
+	group.Wait()
+	if _, err := db.Exec("COMMENT ON TABLE events IS 'ours'"); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	var comment string
+	err = db.QueryRow("SELECT comment FROM duckdb_tables() WHERE table_name = 'events'").Scan(&comment)
+	if err != nil || comment != "ours" {
+		t.Fatalf("comment = %q, err = %v", comment, err)
 	}
 }

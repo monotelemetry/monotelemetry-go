@@ -3,14 +3,14 @@ package scopedb_test
 import (
 	"context"
 
+	driver "github.com/scopedb/goscopedb"
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/scopedb"
 )
 
 func ExampleNew() {
-	record := func(appendRows func(context.Context, []byte) (int, error)) error {
-		sink, err := scopedb.New(appendRows)
+	record := func(table *driver.Table) error {
+		sink, err := scopedb.New(table)
 		if err != nil {
 			return err
 		}
@@ -22,9 +22,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
-	record := func(appendRows func(context.Context, []byte) (int, error)) error {
-		sink, err := scopedb.NewWithQueue(appendRows, batch.QueueConfig{MaxQueueSize: 1024})
+func ExampleNewWithOptions() {
+	record := func(table *driver.Table) error {
+		sink, err := scopedb.NewWithOptions(context.Background(), table, scopedb.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

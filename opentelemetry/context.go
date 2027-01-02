@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/internal/otelcontext"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -15,7 +14,30 @@ func SpanContextSink(next mtel.Sink) mtel.Sink {
 		if spanSummary(r) {
 			return r
 		}
-		r.Context = otelcontext.WithIDs(r.Context, trace.SpanContextFromContext(ctx))
+		traceID, spanID := missingSpanIDs(r.Context, trace.SpanContextFromContext(ctx))
+		if traceID != "" {
+			if r.Context == nil {
+				r.Context = make(map[string]string, 2)
+			}
+			r.Context["trace_id"] = traceID
+			r.Context["span_id"] = spanID
+		}
 		return r
 	})
+}
+
+func missingSpanIDs(fields map[string]string, span trace.SpanContext) (string, string) {
+	if !span.IsValid() {
+		return "", ""
+	}
+	traceID, hasTrace := fields["trace_id"]
+	spanID, hasSpan := fields["span_id"]
+	if hasTrace && hasSpan {
+		return "", ""
+	}
+	traceValue, spanValue := span.TraceID().String(), span.SpanID().String()
+	if (hasTrace && traceID != traceValue) || (hasSpan && spanID != spanValue) {
+		return "", ""
+	}
+	return traceValue, spanValue
 }

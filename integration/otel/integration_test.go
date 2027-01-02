@@ -37,6 +37,18 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func readLogs(body io.Reader) (*collector.ExportLogsServiceRequest, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	var req collector.ExportLogsServiceRequest
+	if err := proto.Unmarshal(data, &req); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
 func groupFields(attrs map[string]*common.AnyValue, group string) map[string]*common.AnyValue {
 	fields := make(map[string]*common.AnyValue)
 	for key, value := range attrs {
@@ -78,17 +90,12 @@ func TestHTTPToGRPCToCollector(t *testing.T) {
 		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/v1/logs" || r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-protobuf" || r.Header.Get("Baggage") != "" {
 			t.Errorf("wrong request: %s %s %v", r.Method, r.URL, r.Header)
 		}
-		payload, err := io.ReadAll(r.Body)
+		req, err := readLogs(r.Body)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		var req collector.ExportLogsServiceRequest
-		if err := proto.Unmarshal(payload, &req); err != nil {
-			t.Error(err)
-			return
-		}
-		received <- &req
+		received <- req
 		w.Header().Set("Content-Type", "application/x-protobuf")
 	}))
 	defer receiver.Close()
@@ -336,13 +343,8 @@ func TestBatchWhileCollectorIsBusy(t *testing.T) {
 		if r.Header.Get("X-Tenant") != "app" || r.URL.Path != "/prefix/v1/logs" {
 			t.Error(r.URL, r.Header)
 		}
-		data, err := io.ReadAll(r.Body)
+		req, err := readLogs(r.Body)
 		if err != nil {
-			t.Error(err)
-			return
-		}
-		var req collector.ExportLogsServiceRequest
-		if err := proto.Unmarshal(data, &req); err != nil {
 			t.Error(err)
 			return
 		}

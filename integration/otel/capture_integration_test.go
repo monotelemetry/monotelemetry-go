@@ -25,11 +25,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
-	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	"google.golang.org/protobuf/proto"
 )
 
 func httpExporter(t *testing.T, endpoint string, opts ...otlploghttp.Option) *otlploghttp.Exporter {
@@ -51,13 +49,8 @@ func httpSink(t *testing.T, endpoint string, opts ...otlploghttp.Option) mtel.Si
 func logReceiver(t *testing.T) (string, <-chan *logs.ResourceLogs) {
 	records := make(chan *logs.ResourceLogs, 16)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		data, err := io.ReadAll(r.Body)
+		req, err := readLogs(r.Body)
 		if err != nil {
-			t.Error(err)
-			return
-		}
-		var req collector.ExportLogsServiceRequest
-		if err := proto.Unmarshal(data, &req); err != nil {
 			t.Error(err)
 			return
 		}
@@ -682,6 +675,29 @@ func TestSourceMappingToCollector(t *testing.T) {
 			if resource[key].GetStringValue() != want {
 				t.Fatal(key, res)
 			}
+		}
+	}
+}
+
+func TestOTLPPreservesSiblingsOfInvalidFields(t *testing.T) {
+	endpoint, records := logReceiver(t)
+	app := mtel.New(mtel.Fields{"bad": make(chan int), "service": "files"}, httpSink(t, endpoint))
+	cycle := map[string]any{}
+	cycle["loop"] = cycle
+	app.Event(t.Context(), "saved", mtel.Fields{"ok": true, "bad": cycle})
+	app.Shutdown(t.Context())
+	if len(records) != 1 {
+		t.Fatal(len(records))
+	}
+	res := <-records
+	entry := res.ScopeLogs[0].LogRecords[0]
+	attrs := values(entry.Attributes)
+	if !attrs["body.ok"].GetBoolValue() || values(res.Resource.Attributes)["service.name"].GetStringValue() != "files" {
+		t.Fatal(res)
+	}
+	for _, key := range []string{"source.bad", "body.bad"} {
+		if v, ok := attrs[key]; !ok || v.GetValue() != nil {
+			t.Fatal(key, entry)
 		}
 	}
 }

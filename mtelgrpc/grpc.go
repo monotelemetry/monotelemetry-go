@@ -46,11 +46,11 @@ func (h handler) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Contex
 	}
 	if h.trace && len(md.Get("traceparent")) == 0 && len(md.Get("tracestate")) == 0 {
 		parent, state := propagation.InjectTrace(ctx)
-		if parent != "" {
-			ctx = metadata.AppendToOutgoingContext(ctx, "traceparent", parent)
-		}
 		if state != "" {
-			ctx = metadata.AppendToOutgoingContext(ctx, "tracestate", state)
+			return metadata.AppendToOutgoingContext(ctx, "traceparent", parent, "tracestate", state)
+		}
+		if parent != "" {
+			return metadata.AppendToOutgoingContext(ctx, "traceparent", parent)
 		}
 	}
 	return ctx

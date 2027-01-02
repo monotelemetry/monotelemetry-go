@@ -151,6 +151,28 @@ func TestMultiSinkIsolatesNestedFields(t *testing.T) {
 	check.Emit(t.Context(), mtel.Record{Source: source, Body: body})
 }
 
+func TestMapSinkIsolatesCallerAndLaterEvents(t *testing.T) {
+	labels := map[string]string{"role": "uploader"}
+	var seen [][2]string
+	output := mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		seen = append(seen, [2]string{r.Body["labels"].(map[string]string)["role"], r.Source["labels"].(map[string]string)["role"]})
+	})
+	redact := mtel.MapSink(output, func(_ context.Context, r mtel.Record) mtel.Record {
+		if r.Name == "first" {
+			delete(r.Body["labels"].(map[string]string), "role")
+			delete(r.Source["labels"].(map[string]string), "role")
+		}
+		return r
+	})
+	app := mtel.New(mtel.Fields{"labels": labels}, redact)
+	for _, name := range []string{"first", "second"} {
+		app.Event(t.Context(), name, mtel.Fields{"labels": labels})
+	}
+	if !slices.Equal(seen, [][2]string{{"", ""}, {"uploader", "uploader"}}) || labels["role"] != "uploader" {
+		t.Fatal(seen, labels)
+	}
+}
+
 func TestMultiSinkSeparatesBodyAndSourceWithSharedInput(t *testing.T) {
 	labels := map[string]string{"role": "uploader"}
 	var seen [][2]string

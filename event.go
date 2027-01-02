@@ -81,6 +81,7 @@ func setDefault(create func() *Emitter) error {
 }
 
 // New creates an emitter without installing it as the default. It copies the top level of source.
+// Leave nested values unchanged while the emitter uses them.
 func New(source Fields, sink Sink) *Emitter {
 	eachSink(sink, func(s Sink) {
 		if owners := bridge.OwnersOf(s); owners != nil {

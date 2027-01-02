@@ -14,6 +14,12 @@ import (
 	"go.monotelemetry.io/mtel/internal/bridge"
 )
 
+type Options struct {
+	AutoCreateTable  bool
+	MaxQueueSize     int
+	MaxBufferedBytes int
+}
+
 type Batch [][]byte
 
 func (b Batch) NDJSON() []byte {
@@ -36,11 +42,12 @@ type sink struct {
 	done     chan struct{}
 	mu       sync.Mutex
 	closed   bool
+	pending  int
 	buffered int
 	maxBytes int
 }
 
-func New(backend string, config batch.QueueConfig, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
+func New(ctx context.Context, backend string, config Options, setup func(context.Context) error, validate func([]byte) string, write func(context.Context, Batch) error) (batch.Sink, error) {
 	if config.MaxQueueSize < 0 || config.MaxBufferedBytes < 0 {
 		return nil, errors.New("mtel: negative queue limit")
 	}
@@ -49,6 +56,11 @@ func New(backend string, config batch.QueueConfig, validate func([]byte) string,
 	}
 	if config.MaxBufferedBytes == 0 {
 		config.MaxBufferedBytes = 16 << 20
+	}
+	if config.AutoCreateTable {
+		if err := setup(context.WithValue(ctx, bridge.Suppress{}, true)); err != nil {
+			return nil, err
+		}
 	}
 	s := &sink{
 		validate: validate,
@@ -81,6 +93,11 @@ func (s *sink) Emit(_ context.Context, r mtel.Record) {
 	}
 	row, err := bridge.Marshal(r)
 	if err != nil {
+		r.Body = bridge.EncodeFields(s.backend, r.Body)
+		r.Source = bridge.EncodeFields(s.backend, r.Source)
+		row, err = bridge.Marshal(r)
+	}
+	if err != nil {
 		bridge.Warn(s.backend + " dropped an event because JSON encoding failed")
 		return
 	}
@@ -103,15 +120,14 @@ func (s *sink) Emit(_ context.Context, r mtel.Record) {
 		reason = "the sink is closed"
 	case s.buffered > s.maxBytes-size:
 		reason = "the queue is full (byte limit)"
+	case s.pending >= cap(s.queue):
+		reason = "the queue is full (row limit)"
 	default:
-		select {
-		case s.queue <- row:
-			s.buffered += size
-			s.mu.Unlock()
-			return
-		default:
-			reason = "the queue is full (row limit)"
-		}
+		s.pending++
+		s.buffered += size
+		s.queue <- row
+		s.mu.Unlock()
+		return
 	}
 	s.mu.Unlock()
 	bridge.Warn(s.backend + " dropped an event because " + reason)
@@ -198,7 +214,7 @@ func writeReason(err error) string {
 func (s *sink) run(write func(context.Context, Batch) error) {
 	defer close(s.done)
 	ctx := context.WithValue(context.Background(), bridge.Suppress{}, true)
-	rows := make(Batch, 0, 256)
+	rows := make(Batch, 0, min(256, cap(s.queue)))
 	size := 0
 	var timer <-chan time.Time
 	send := func() {
@@ -219,6 +235,7 @@ func (s *sink) run(write func(context.Context, Batch) error) {
 		timer = nil
 		send()
 		s.mu.Lock()
+		s.pending -= len(rows)
 		s.buffered -= size
 		s.mu.Unlock()
 		clear(rows)

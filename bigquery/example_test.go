@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/bigquery"
 )
 
@@ -23,9 +22,9 @@ func ExampleNew() {
 	_ = record
 }
 
-func ExampleNewWithQueue() {
+func ExampleNewWithOptions() {
 	record := func(client *http.Client) error {
-		sink, err := bigquery.NewWithQueue(client, "project.telemetry.events", batch.QueueConfig{MaxQueueSize: 1024})
+		sink, err := bigquery.NewWithOptions(context.Background(), client, "project.telemetry.events", bigquery.Options{AutoCreateTable: true, MaxQueueSize: 1024})
 		if err != nil {
 			return err
 		}

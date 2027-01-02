@@ -52,11 +52,6 @@ jobs:
             echo "$files"
             exit 1
           fi
-      - name: Apply the BigQuery schema
-        run: |
-          jq -Rs '{query: ., useLegacySql: false, defaultDataset: {projectId: "mtel-local", datasetId: "telemetry"}}' bigquery/schema.sql |
-            curl --retry 5 --retry-connrefused --fail-with-body --silent --show-error --json @- "$MTEL_BIGQUERY_EMULATOR/bigquery/v2/projects/mtel-local/queries" |
-            jq -e '.jobComplete and (.errors == null)'
       - run: go test -race -mod=readonly ./...
       - name: Run the README example in a separate module
         run: |

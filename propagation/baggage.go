@@ -20,7 +20,7 @@ type Option uint8
 const (
 	// WithoutBaggage skips receiving and injecting Baggage.
 	WithoutBaggage Option = iota + 1
-	// WithoutTraceContext leaves trace headers to another tracer.
+	// WithoutTraceContext skips receiving and injecting Trace Context.
 	WithoutTraceContext
 )
 
@@ -66,6 +66,38 @@ func properties(raw string) (string, bool) {
 	return result.String(), true
 }
 
+func parseMember(member string) (string, string, string, bool) {
+	pair, raw, hasProperties := strings.Cut(member, ";")
+	key, value, ok := strings.Cut(pair, "=")
+	key = strings.Trim(key, " \t")
+	if !ok || !token.MatchString(key) {
+		return "", "", "", false
+	}
+	value = strings.Trim(value, " \t")
+	if !validValue(value) {
+		return "", "", "", false
+	}
+	var suffix string
+	if hasProperties {
+		suffix, ok = properties(raw)
+		if !ok {
+			return "", "", "", false
+		}
+	}
+	decoded, err := url.PathUnescape(value)
+	if err != nil {
+		return "", "", "", false
+	}
+	if !utf8.ValidString(decoded) {
+		decoded, err = unicode.UTF8.NewDecoder().String(decoded)
+		if err != nil {
+			return "", "", "", false
+		}
+	}
+
+	return key, decoded, suffix, true
+}
+
 // Inject merges shared fields into outgoing Baggage, keeping existing members and their properties. An empty result leaves outgoing headers untouched, including when a merge exceeds the wire limits.
 func Inject(ctx context.Context, existing []string) string {
 	current := baggage.Fields(ctx)
@@ -89,8 +121,9 @@ func Inject(ctx context.Context, existing []string) string {
 			if n > maxMembers {
 				return ""
 			}
-			key, _, _ := strings.Cut(member, "=")
-			seen[strings.TrimSpace(key)] = true
+			if key, _, _, ok := parseMember(member); ok {
+				seen[key] = true
+			}
 		}
 	}
 	initial := out.Len()
@@ -108,7 +141,7 @@ func Inject(ctx context.Context, existing []string) string {
 		v = strings.ReplaceAll(url.PathEscape(v), "=", "%3D")
 		member := k + "=" + v + current.Metadata[k]
 		if out.Len() > 0 {
-			member = "," + member
+			out.WriteByte(',')
 		}
 		if len(member) > maxBytes-out.Len() {
 			return ""
@@ -140,35 +173,12 @@ func Extract(ctx context.Context, headers []string) context.Context {
 			if n > maxMembers {
 				return ctx
 			}
-			pair, raw, hasProperties := strings.Cut(member, ";")
-			key, value, ok := strings.Cut(pair, "=")
-			key = strings.Trim(key, " \t")
-			if !ok || !token.MatchString(key) {
+			key, decoded, suffix, ok := parseMember(member)
+			if !ok {
 				continue
 			}
 			if _, ok := local.Values[key]; ok {
 				continue
-			}
-			value = strings.Trim(value, " \t")
-			if !validValue(value) {
-				continue
-			}
-			var suffix string
-			if hasProperties {
-				suffix, ok = properties(raw)
-				if !ok {
-					continue
-				}
-			}
-			decoded, err := url.PathUnescape(value)
-			if err != nil {
-				continue
-			}
-			if !utf8.ValidString(decoded) {
-				decoded, err = unicode.UTF8.NewDecoder().String(decoded)
-				if err != nil {
-					continue
-				}
 			}
 			if incoming.Values == nil {
 				incoming.Values = make(map[string]string, len(local.Values)+1)

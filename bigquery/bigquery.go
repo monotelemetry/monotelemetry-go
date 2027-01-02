@@ -1,4 +1,4 @@
-// Package bigquery batches events for BigQuery. Create the destination table before recording and shut down the emitter before closing the client.
+// Package bigquery batches events for BigQuery. Shut down the emitter before closing the client.
 package bigquery
 
 import (
@@ -20,13 +20,26 @@ import (
 
 var component = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
-// New creates a sink from an authorized HTTP client and a project.dataset.table name.
-func New(client *http.Client, table string) (batch.Sink, error) {
-	return NewWithQueue(client, table, batch.QueueConfig{})
+// Options configures database sink setup and buffering. Zero selects the default for each limit.
+// Constructors reject negative limits.
+type Options struct {
+	// AutoCreateTable creates a missing table during setup and leaves existing tables unchanged.
+	// By default, the caller provisions the table before writing.
+	AutoCreateTable bool
+	// MaxQueueSize limits events waiting or being written. The default is 8,192.
+	MaxQueueSize int
+	// MaxBufferedBytes bounds pending data in bytes. The default is 16 MiB.
+	MaxBufferedBytes int
 }
 
-// NewWithQueue creates a sink from an authorized HTTP client and a project.dataset.table name with explicit buffering limits.
-func NewWithQueue(client *http.Client, table string, config batch.QueueConfig) (batch.Sink, error) {
+// New creates a sink from an authorized HTTP client and a project.dataset.table name.
+func New(client *http.Client, table string) (batch.Sink, error) {
+	return NewWithOptions(context.Background(), client, table, Options{})
+}
+
+// NewWithOptions creates a sink from an authorized HTTP client and a project.dataset.table name.
+// Setup errors are returned before the worker starts.
+func NewWithOptions(ctx context.Context, client *http.Client, table string, config Options) (batch.Sink, error) {
 	if client == nil {
 		return nil, errors.New("bigquery: missing authorized HTTP client")
 	}
@@ -34,10 +47,43 @@ func NewWithQueue(client *http.Client, table string, config batch.QueueConfig) (
 	if len(parts) != 3 || !component.MatchString(parts[0]) || !component.MatchString(parts[1]) || !component.MatchString(parts[2]) {
 		return nil, errors.New("bigquery: expected project.dataset.table")
 	}
-	url := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s/datasets/%s/tables/%s/insertAll", parts[0], parts[1], parts[2])
+	tables := fmt.Sprintf("https://bigquery.googleapis.com/bigquery/v2/projects/%s/datasets/%s/tables", parts[0], parts[1])
+	url := tables + "/" + parts[2] + "/insertAll"
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return dbsink.New("BigQuery", config, nil, func(ctx context.Context, batch dbsink.Batch) error {
+	setup := func(ctx context.Context) error {
+		body, err := json.Marshal(map[string]any{
+			"tableReference": map[string]string{"projectId": parts[0], "datasetId": parts[1], "tableId": parts[2]},
+			"description":    "One row per MonoTelemetry event",
+			"schema": map[string]any{"fields": []map[string]string{
+				{"name": "time", "type": "TIMESTAMP", "mode": "REQUIRED"},
+				{"name": "name", "type": "STRING", "mode": "REQUIRED"},
+				{"name": "body", "type": "JSON", "mode": "REQUIRED"},
+				{"name": "source", "type": "JSON", "mode": "REQUIRED"},
+				{"name": "context", "type": "JSON", "mode": "REQUIRED"},
+			}},
+			"timePartitioning": map[string]string{"type": "DAY", "field": "time"},
+			"clustering":       map[string][]string{"fields": {"name"}},
+		})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tables, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := transport.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+			return fmt.Errorf("bigquery: table creation failed (HTTP %d)", resp.StatusCode)
+		}
+		return nil
+	}
+	return dbsink.New(ctx, "BigQuery", dbsink.Options(config), setup, nil, func(ctx context.Context, batch dbsink.Batch) error {
 		type fields struct {
 			Time    string `json:"time"`
 			Name    string `json:"name"`

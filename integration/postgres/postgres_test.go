@@ -23,14 +23,7 @@ func TestPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	ddl, err := os.ReadFile("../../postgres/schema.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("CREATE TEMP TABLE events " + string(ddl[len("CREATE TABLE events "):])); err != nil {
-		t.Fatal(err)
-	}
-	sink, err := postgres.New(db, "pg_temp.events")
+	sink, err := postgres.NewWithOptions(t.Context(), db, "pg_temp.events", postgres.Options{AutoCreateTable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +34,21 @@ func TestPostgres(t *testing.T) {
 	emitter.Event(ctx, "index.finished", mtel.Fields{"text": "\\u0000"})
 	emitter.Flush(t.Context())
 	emitter.Shutdown(t.Context())
+	if _, err := db.Exec("COMMENT ON TABLE pg_temp.events IS 'ours'"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := postgres.NewWithOptions(t.Context(), db, "pg_temp.events", postgres.Options{AutoCreateTable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Shutdown(t.Context())
+	var comment string
+	var indexes int
+	err = db.QueryRow(`SELECT obj_description('pg_temp.events'::regclass, 'pg_class'), count(*)
+        FROM pg_index WHERE indrelid='pg_temp.events'::regclass`).Scan(&comment, &indexes)
+	if err != nil || comment != "ours" || indexes != 2 {
+		t.Fatalf("comment = %q, indexes = %d, err = %v", comment, indexes, err)
+	}
 	var value string
 	if err := db.QueryRow("SELECT body->>'text' FROM events WHERE name='index.finished'").Scan(&value); err != nil || value != "\\u0000" {
 		t.Fatalf("literal escape: %q: %v", value, err)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"go.monotelemetry.io/mtel"
-	"go.monotelemetry.io/mtel/batch"
 	"go.monotelemetry.io/mtel/bigquery"
 	"go.monotelemetry.io/mtel/internal/testutil"
 )
@@ -27,7 +26,7 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 		}
 		return
 	}
-	for _, config := range []batch.QueueConfig{{MaxQueueSize: 1}, {MaxBufferedBytes: 240}} {
+	for _, config := range []bigquery.Options{{MaxQueueSize: 1}, {MaxBufferedBytes: 240}} {
 		start, resume := make(chan struct{}), make(chan struct{})
 		attempted := 0
 		client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
@@ -39,7 +38,7 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 			attempted++
 			return nil, errors.New("private details")
 		})}
-		s, err := bigquery.NewWithQueue(client, "demo-project.app.events", config)
+		s, err := bigquery.NewWithOptions(t.Context(), client, "demo-project.app.events", config)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,8 +60,12 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 		send()
 		s.Shutdown(t.Context())
 		send()
-		if attempted != 3 {
-			t.Fatalf("expected three attempts, got %d", attempted)
+		want := 3
+		if config.MaxQueueSize == 1 {
+			want = 2
+		}
+		if attempted != want {
+			t.Fatalf("expected %d attempts, got %d", want, attempted)
 		}
 	}
 	client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
@@ -70,7 +73,7 @@ func TestPendingLimitAndFailedWrites(t *testing.T) {
 		t.Error("oversized event reached writer")
 		return nil, errors.New("unexpected write")
 	})}
-	s, err := bigquery.NewWithQueue(client, "demo-project.app.events", batch.QueueConfig{MaxBufferedBytes: 120})
+	s, err := bigquery.NewWithOptions(t.Context(), client, "demo-project.app.events", bigquery.Options{MaxBufferedBytes: 120})
 	if err != nil {
 		t.Fatal(err)
 	}
