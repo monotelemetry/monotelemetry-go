@@ -13,7 +13,7 @@ type remoteTrace struct {
 
 type remoteTraceKey struct{}
 
-var parentFormat = regexp.MustCompile(`^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}(-[!-~]+)?$`)
+var parentFormat = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
 
 var stateKey = regexp.MustCompile(`^([a-z][a-z0-9_*/-]{0,255}|[a-z0-9][a-z0-9_*/-]{0,240}@[a-z][a-z0-9_*/-]{0,13})$`)
 var stateValue = regexp.MustCompile(`^[\x20-\x7e]{1,256}$`)
@@ -23,8 +23,7 @@ func parseTrace(parents, states []string) remoteTrace {
 		return remoteTrace{}
 	}
 	parent := strings.Trim(parents[0], " \t")
-	if len(parent) > 512 || strings.Contains(parent, ",") || !parentFormat.MatchString(parent) ||
-		parent[:2] == "ff" || (parent[:2] == "00" && len(parent) != 55) ||
+	if !parentFormat.MatchString(parent) ||
 		parent[3:35] == "00000000000000000000000000000000" || parent[36:52] == "0000000000000000" {
 		return remoteTrace{}
 	}
@@ -57,7 +56,7 @@ func parseTrace(parents, states []string) remoteTrace {
 	return incoming
 }
 
-// ExtractTrace reads traceparent and tracestate into ctx for forwarding. A missing or invalid parent clears inherited trace state. Invalid vendor state is discarded independently.
+// ExtractTrace reads a version 00 traceparent and its tracestate into ctx for forwarding. A missing or invalid parent clears inherited trace state. Invalid vendor state is discarded independently.
 func ExtractTrace(ctx context.Context, parents, states []string) context.Context {
 	incoming := parseTrace(parents, states)
 	if incoming.parent == "" && ctx.Value(remoteTraceKey{}) == nil {

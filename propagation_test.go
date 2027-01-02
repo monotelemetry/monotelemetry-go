@@ -100,17 +100,27 @@ func TestInvalidTracePair(t *testing.T) {
 	}
 }
 
-func TestTraceRelayPreservesFutureVersionAndValidState(t *testing.T) {
-	const future = "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03-extension"
+func TestUnsupportedTraceVersionClearsInheritedTrace(t *testing.T) {
+	base := propagation.ExtractTrace(t.Context(), []string{parent}, []string{"a=outer"})
+	future := "01" + parent[2:]
+	for _, raw := range []string{future, future + "-extension", "ff" + parent[2:]} {
+		ctx := propagation.ExtractTrace(base, []string{raw}, []string{"a=inner"})
+		if p, s := propagation.InjectTrace(ctx); p != "" || s != "" {
+			t.Fatalf("forwarded unsupported trace: %q %q", p, s)
+		}
+	}
+}
+
+func TestTraceRelayPreservesValidState(t *testing.T) {
 	for _, c := range []struct{ state, want string }{
 		{"a=one, ,1@vendor=two", "a=one, ,1@vendor=two"},
 		{"a =one", ""},
 		{"a=one,a=two", ""},
 		{"a=one\n", ""},
 	} {
-		ctx := propagation.ExtractTrace(t.Context(), []string{future}, []string{c.state})
-		if parent, state := propagation.InjectTrace(ctx); parent != future || state != c.want {
-			t.Errorf("got parent %q and state %q for %q", parent, state, c.state)
+		ctx := propagation.ExtractTrace(t.Context(), []string{parent}, []string{c.state})
+		if got, state := propagation.InjectTrace(ctx); got != parent || state != c.want {
+			t.Errorf("got parent %q and state %q for %q", got, state, c.state)
 		}
 	}
 }
