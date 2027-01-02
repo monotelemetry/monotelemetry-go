@@ -393,3 +393,27 @@ func TestProtocolsCanBeDisabledIndependently(t *testing.T) {
 		t.Fatal(md)
 	}
 }
+
+func TestInvalidMembersDoNotMaskLocalValues(t *testing.T) {
+	ctx := mtel.With(t.Context(), "id", "local")
+	for _, invalid := range []string{"id", "id=%ZZ", "id=bad;=unknown"} {
+		got := propagation.Inject(ctx, []string{invalid})
+		if got != invalid+",id=local" || propagation.Inject(ctx, []string{got}) != "" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestTraceIDSinkLeavesUnlinkedSpanSummariesAlone(t *testing.T) {
+	ctx := propagation.ExtractTrace(t.Context(), []string{parent}, nil)
+	var records []mtel.Record
+	sink := tracecontext.TraceIDSink(mtel.SinkFunc(func(_ context.Context, r mtel.Record) {
+		records = append(records, r)
+	}))
+	app := mtel.New(nil, sink)
+	app.Event(ctx, "span", mtel.Fields{"span_name": "read", "kind": "internal"})
+	app.Event(ctx, "span", nil)
+	if len(records) != 2 || len(records[0].Context) != 0 || records[1].Context["trace_id"] != parent[3:35] {
+		t.Fatal(records)
+	}
+}

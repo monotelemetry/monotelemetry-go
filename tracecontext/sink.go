@@ -8,13 +8,20 @@ import (
 	"maps"
 )
 
-// TraceIDSink adds the forwarded W3C trace ID when both trace_id and span_id are absent from the record context.
+// TraceIDSink adds the forwarded W3C trace ID to ordinary events missing both trace_id and span_id.
 func TraceIDSink(next mtel.Sink) mtel.Sink {
 	return mtel.MapSink(next, func(ctx context.Context, r mtel.Record) mtel.Record {
 		_, hasTrace := r.Context["trace_id"]
 		_, hasSpan := r.Context["span_id"]
 		if hasTrace || hasSpan {
 			return r
+		}
+		if r.Name == "span" {
+			_, named := r.Body["span_name"].(string)
+			_, kind := r.Body["kind"].(string)
+			if named && kind {
+				return r
+			}
 		}
 		parent, _ := propagation.InjectTrace(ctx)
 		if parent != "" {
