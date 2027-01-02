@@ -29,6 +29,8 @@ type processor struct {
 
 // NewSpanProcessor records each completed span at its end time and its events at their own times.
 // A nil emitter selects the emitter in the span’s start context or the process default.
+// Shutting down the tracer provider stops span capture. Flush or shut down the
+// emitter separately after the provider stops.
 func NewSpanProcessor(e *mtel.Emitter) sdktrace.SpanProcessor {
 	return &processor{emitter: e}
 }

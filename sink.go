@@ -155,7 +155,9 @@ type mapSink struct {
 	transform func(context.Context, Record) Record
 }
 
-// MapSink transforms each record before the next sink filters or delivers it.
+// MapSink gives transform a separate copy of the record before the next sink filters or delivers it.
+// The transform can edit context and nested JSON maps and slices without changing the caller's
+// data, other destinations or later events.
 func MapSink(next Sink, transform func(context.Context, Record) Record) Sink {
 	return mapSink{next, transform}
 }

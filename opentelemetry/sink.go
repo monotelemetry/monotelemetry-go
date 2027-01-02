@@ -67,7 +67,9 @@ func NewSink(provider log.LoggerProvider) mtel.Sink {
 	return &stream{provider: provider}
 }
 
-// NewSinkFromProcessor uses source fields to build log resources for the supplied processor. The caller owns its shutdown.
+// NewSinkFromProcessor maps source fields to log resources. Both Emitter.Flush and
+// Emitter.Shutdown call processor.ForceFlush. Shut down the processor separately
+// after the emitter has drained.
 func NewSinkFromProcessor(processor sdklog.Processor) mtel.Sink {
 	return &stream{processor: processor}
 }
